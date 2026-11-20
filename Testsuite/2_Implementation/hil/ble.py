@@ -184,9 +184,9 @@ def _decode_into(result: Readout, data: bytes) -> None:
         values = [int(line.split(": ")[1]) for line in lines]
         result.tcv = (values[0], values[1], values[2])
     elif flag == frames.FLAG_DATA:
-        for line in lines:  # "ID2: a, Timer: t, RSSI: -r"
+        for line in lines:  # "ID2: a, Timer: t, RSSI: -r" (the sign is in the text)
             parts = [p.split(": ")[1] for p in line.split(", ")]
-            result.contacts.append((int(parts[0]), int(parts[1]), -int(parts[2])))
+            result.contacts.append((int(parts[0]), int(parts[1]), int(parts[2])))
     elif flag == frames.FLAG_SELF_REPORT:
         result.self_reports += [int(line.split(": ")[1]) for line in lines]
     elif flag == frames.FLAG_ECO_LOG:
@@ -197,7 +197,38 @@ def _decode_into(result: Readout, data: bytes) -> None:
         result.finished = True
 
 
+def _mtu(client) -> int:
+    """Negotiated ATT MTU, 0 once the connection is gone. Windows reports 23
+    until the MTU exchange has completed, so it is re-read during the transfer."""
+    try:
+        return client.mtu_size
+    except Exception:  # noqa: BLE001 - WinRT asserts when the session is closed
+        return 0
+
+
+# Connection setup that Windows aborts right after the beacon dropped the
+# previous connection ("Der Vorgang wurde durch den Benutzer abgebrochen").
+# Retried only while nothing has been written to the beacon yet, so a retry
+# never changes what the beacon sees.
+SETUP_ATTEMPTS = 3
+
+
+def _with_setup_retry(run):
+    """run(state) -> result; state["sent"] is set before the first write."""
+    from bleak.exc import BleakError
+
+    for attempt in range(1, SETUP_ATTEMPTS + 1):
+        state = {"sent": False}
+        try:
+            return run(state)
+        except (OSError, BleakError, asyncio.TimeoutError):
+            if state["sent"] or attempt == SETUP_ATTEMPTS:
+                raise
+            time.sleep(1.0)
+
+
 async def _readout(
+    state: dict,
     advert: Advert,
     ack_policy: AckPolicy,
     disconnect_after_batches: int | None,
@@ -207,6 +238,7 @@ async def _readout(
     extra_writes: list[bytes],
 ) -> Readout:
     from bleak import BleakClient
+    from bleak.exc import BleakError
 
     result = Readout()
     disconnected = asyncio.Event()
@@ -219,43 +251,59 @@ async def _readout(
         disconnected.set()
 
     async with BleakClient(advert.device, disconnected_callback=on_disconnect, **_bluez()) as client:
-        result.mtu = getattr(client, "mtu_size", 0)
+        try:
 
-        def on_notify(_char, data: bytearray):
-            queue.put_nowait(bytes(data))
+            def on_notify(_char, data: bytearray):
+                queue.put_nowait(bytes(data))
 
-        if not enable_notify_first:
-            await client.write_gatt_char(NUS_RX, b"st", response=True)
-        await client.start_notify(NUS_TX, on_notify)
-        for payload in extra_writes:
-            await client.write_gatt_char(NUS_RX, payload, response=True)
-        if send_start:
-            await client.write_gatt_char(NUS_RX, b"st", response=True)
+            if not enable_notify_first:
+                state["sent"] = True
+                await client.write_gatt_char(NUS_RX, b"st", response=True)
+            await client.start_notify(NUS_TX, on_notify)
+            state["sent"] = True
+            for payload in extra_writes:
+                await client.write_gatt_char(NUS_RX, payload, response=True)
+            if send_start:
+                await client.write_gatt_char(NUS_RX, b"st", response=True)
 
-        batches = 0
-        deadline = time.monotonic() + timeout
-        while not result.finished and time.monotonic() < deadline and not disconnected.is_set():
+            batches = 0
+            deadline = time.monotonic() + timeout
+            while not result.finished and time.monotonic() < deadline and not disconnected.is_set():
+                try:
+                    data = await asyncio.wait_for(queue.get(), 0.5)
+                except asyncio.TimeoutError:
+                    continue
+                result.notifications.append(data)
+                result.mtu = _mtu(client) or result.mtu
+                _decode_into(result, data)
+                flag = data[0]
+                if flag in (frames.FLAG_DATA, frames.FLAG_SELF_REPORT, frames.FLAG_ECO_LOG) and len(data) >= 2:
+                    index = batch_index.get(flag, 0)
+                    batch_index[flag] = index + 1
+                    ack = ack_policy(flag, data[1], index)
+                    if ack is not None:
+                        await client.write_gatt_char(NUS_RX, ack, response=True)
+                    batches += 1
+                    if disconnect_after_batches is not None and batches >= disconnect_after_batches:
+                        break
+            result.mtu = _mtu(client) or result.mtu
+            if result.finished:
+                try:
+                    await asyncio.wait_for(disconnected.wait(), 5.0)
+                except asyncio.TimeoutError:
+                    pass
+        except (OSError, BleakError) as exc:
+            # Windows aborts a pending GATT operation when the beacon drops the
+            # link (e.g. after an ack timeout). A drop the beacon caused ends
+            # the readout normally - the test judges what arrived. Anything
+            # else, or a failure before the first write (retried), is raised.
+            if not state["sent"]:
+                raise
             try:
-                data = await asyncio.wait_for(queue.get(), 0.5)
+                await asyncio.wait_for(disconnected.wait(), 2.0)
             except asyncio.TimeoutError:
-                continue
-            result.notifications.append(data)
-            _decode_into(result, data)
-            flag = data[0]
-            if flag in (frames.FLAG_DATA, frames.FLAG_SELF_REPORT, frames.FLAG_ECO_LOG) and len(data) >= 2:
-                index = batch_index.get(flag, 0)
-                batch_index[flag] = index + 1
-                ack = ack_policy(flag, data[1], index)
-                if ack is not None:
-                    await client.write_gatt_char(NUS_RX, ack, response=True)
-                batches += 1
-                if disconnect_after_batches is not None and batches >= disconnect_after_batches:
-                    break
-        if result.finished:
-            try:
-                await asyncio.wait_for(disconnected.wait(), 5.0)
-            except asyncio.TimeoutError:
-                pass
+                raise exc from None  # the link is still up: a real failure
+            result.mtu = _mtu(client) or result.mtu
     result.duration_s = time.monotonic() - start
     return result
 
@@ -269,13 +317,13 @@ def readout(
     timeout: float = 120.0,
     extra_writes: list[bytes] | None = None,
 ) -> Readout:
-    return asyncio.run(
-        _readout(advert, ack_policy, disconnect_after_batches, send_start, enable_notify_first, timeout,
-                 extra_writes or [])
-    )
+    return _with_setup_retry(lambda state: asyncio.run(
+        _readout(state, advert, ack_policy, disconnect_after_batches, send_start, enable_notify_first,
+                 timeout, extra_writes or [])
+    ))
 
 
-async def _idle_connection(advert: Advert, seconds: float) -> float | None:
+async def _idle_connection(state: dict, advert: Advert, seconds: float) -> float | None:
     """Connect, enable notifications, send nothing. Returns seconds until the
     beacon disconnected, or None if it did not within `seconds`."""
     from bleak import BleakClient
@@ -285,6 +333,7 @@ async def _idle_connection(advert: Advert, seconds: float) -> float | None:
     async with BleakClient(advert.device, disconnected_callback=lambda c: disconnected.set(),
                             **_bluez()) as client:
         await client.start_notify(NUS_TX, lambda c, d: None)
+        state["sent"] = True  # the idle time is running: never retry from here
         try:
             await asyncio.wait_for(disconnected.wait(), seconds)
             return time.monotonic() - start
@@ -293,4 +342,4 @@ async def _idle_connection(advert: Advert, seconds: float) -> float | None:
 
 
 def idle_connection(advert: Advert, seconds: float) -> float | None:
-    return asyncio.run(_idle_connection(advert, seconds))
+    return _with_setup_retry(lambda state: asyncio.run(_idle_connection(state, advert, seconds)))

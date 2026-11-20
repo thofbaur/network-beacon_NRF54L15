@@ -73,6 +73,11 @@ LED active, `0x22` LED interval, `0x64` RSSI network, `0x65` RSSI location,
 
 ### H5 – Production chain through the Base
 
+**Prerequisite (H5, H6, H9):** `CONFIG_DSA_BASE_AUTOSTART` in Network_Base_nrf54.
+Today the Base connects only after button0..3 is pressed on DK B; the tests
+need it to start connecting at boot (`hil/firmware.py` sets the option in the
+`base_hil` image as soon as it exists).
+
 | Case | Input | Expected result |
 |---|---|---|
 | `test_h5_production_chain_through_base` | DK B = Base targeting DK A; DK B UART captured and decoded with `dsa_logger` until `finished` (≤ 180 s) | Contacts 1–500 exactly once; `Contact Count: 500`; 10 self-report lines. |

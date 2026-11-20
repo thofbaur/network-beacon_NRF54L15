@@ -8,7 +8,7 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 
 | # | Severity | Finding | Failing tests | Found | Status |
 |---|---|---|---|---|---|
-| 1 | High | Stored contacts are wiped on every reboot (details below) | C1 `contacts_survive_reboot`, `incompatible_format_is_cleared_and_store_usable_in_same_boot`, `power_cut_at_every_write_contacts`; C3 `contacts_in_flash_survive_boot`, `saved_parameters_loaded_when_contacts_pending_at_boot`; hardware: F1, G8, G10, G11, I6 | 2026-10-02 | Open |
+| 1 | High | Stored contacts are wiped on every reboot (details below) | C1 `contacts_survive_reboot`, `incompatible_format_is_cleared_and_store_usable_in_same_boot`, `power_cut_at_every_write_contacts`; C3 `contacts_in_flash_survive_boot`, `saved_parameters_loaded_when_contacts_pending_at_boot`; hardware: F1, G7, G8, G10, G11, I6 | 2026-10-02 | Open |
 | 2 | Medium | Data levels 5–7 are never advertised | C3 `data_level_5_reported_above_100000_contacts`; G11 | 2026-10-02 | Open |
 | 3 | Medium | The storage-full bit is never set | C3 `storage_full_bit_set_when_contacts_are_discarded`, C4 `self_report_storage_full_is_signalled`; G11 | 2026-10-02 | Open |
 | 4 | High | Manual eco mode stops scanning for good | C9 `manual_eco_mode_keeps_periodic_scan_bursts`, `manual_eco_mode_can_be_left_by_command`; H2 | 2026-10-02 | Open |

@@ -160,7 +160,7 @@ def contacts_from_base(transfer) -> list[tuple[int, int, int]]:
     return out
 
 
-def test_h5_production_chain_through_base(hil_beacon):
+def test_h5_production_chain_through_base(hil_beacon, require_base_autostart):
     a = hil_beacon.boards.dk_a.beacon_id
     hil_beacon.ensure_b(firmware.base_hil(a))
     with hil_beacon.dk_b_uart(BaseLink) as base:
@@ -172,7 +172,7 @@ def test_h5_production_chain_through_base(hil_beacon):
     assert sum(line.startswith("Self-report time:") for line in lines) == synthetic.HIL_SELF_REPORTS
 
 
-def test_h5_production_chain_with_id_48(lab, require_force_id):
+def test_h5_production_chain_with_id_48(lab, require_force_id, require_base_autostart):
     """End-to-end regression for 2e1f52d: a beacon with ID 48 must arrive
     in the log as ID 48, not as '0'."""
     image = firmware.beacon_hil(defines=("CONFIG_DSA_DEV_FORCE_ID=48",), suffix="_id48")
@@ -185,7 +185,7 @@ def test_h5_production_chain_with_id_48(lab, require_force_id):
     assert len(contacts_from_base(transfer)) == synthetic.HIL_CONTACTS
 
 
-def test_h6_base_recovers_from_beacon_reset_mid_transfer(hil_beacon):
+def test_h6_base_recovers_from_beacon_reset_mid_transfer(hil_beacon, require_base_autostart):
     a = hil_beacon.boards.dk_a.beacon_id
     hil_beacon.ensure_b(firmware.base_hil(a))
     with hil_beacon.dk_b_uart(BaseLink) as base:
@@ -223,7 +223,7 @@ def test_h7_scan_new_tags_workflow(lab, tmp_path):
     text = (tmp_path / "ids.c").read_text()
     expected = ", ".join(f"0x{b.upper()}" for b in reversed(addr))
     assert expected in text, f"reversed address {expected} not in generated ids.c"
-    lab.current.pop(lab.boards.dk_a.jlink_serial, None)  # DK A must be reprogrammed next
+    lab.current.pop(lab.boards.dk_a.jlink_serial, None)  # DK A must be reprogrammed (and erased) next
 
 
 @pytest.mark.slow
@@ -244,7 +244,7 @@ def test_h8_contacts_during_readouts(hil_beacon, partner_beacon):
 
 
 @pytest.mark.tags
-def test_h9_base_reads_several_beacons(lab):
+def test_h9_base_reads_several_beacons(lab, require_base_autostart):
     if not lab.boards.tag_ids:
         pytest.skip("no tags listed in boards.toml [tags]")
     lab.ensure_a(firmware.beacon_hil())

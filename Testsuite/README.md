@@ -89,6 +89,9 @@ A test that fails because of an open finding is marked `@finding(n)`
 It reports as `xfailed`, so a green run means nothing new is broken.
 
 - New finding: add it to `Findings.md` and `OPEN_FINDINGS`, mark the failing tests.
+- A test blocked by several findings gets `@finding(1, 2, 3)`; it passes
+  only when all are fixed, so remove each number with its fix.
+- Hardware tests marked today: F1, G7, G8, G10 (finding 1), G11 (1, 2, 3).
 - Finding fixed: the marked tests pass, pytest reports `XPASS(strict)` as a
   failure. Remove the marks in the same commit as the fix and close the finding.
 
@@ -107,6 +110,7 @@ running as soon as the addition exists.
 |---|---|
 | `CONFIG_DSA_CONTROL_UART_COMMANDS` in Network_Control_nrf54 (protocol in `1_Specification/H_hil_two_dk.md`) | D3 (last case), E2 commander build, H1, H2, H3 thresholds, H4 |
 | `CONFIG_DSA_DEV_FORCE_ID` (test-only Kconfig) | H5 with ID 48 |
+| `CONFIG_DSA_BASE_AUTOSTART` in Network_Base_nrf54 (connect at boot, without a button press) | H5, H6, H9 |
 | `Network_Beacon_nrf54/VERSION` + version/git hash at boot | E3 version case, F2 version case |
 | NUS packet builders split out of `nus.c` (`nus_packets.h`) | D2 |
 | Watchdog + test-only hang trigger (open decision) | F4 |

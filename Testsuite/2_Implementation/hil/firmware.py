@@ -22,7 +22,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from repo import BASE, BEACON, BUILD_OUTPUT, CONFIGS, CONTROL, FIRMWARE_TARGET, REPO, SCAN_TAGS
+from repo import BASE, BEACON, BUILD_OUTPUT, CONFIGS, CONTROL, FIRMWARE_TARGET, REPO, SCAN_TAGS, kconfig_has_symbol
 
 DK = "nrf54l15dk/nrf54l15/cpuapp/ns"
 TAG = "nrf54l15tag/nrf54l15/cpuapp/ns"
@@ -211,9 +211,16 @@ def beacon_partner(location_tag: bool = False) -> Image:
     return Image("beacon_partner" + ("_dsl" if location_tag else ""), BEACON, DK, confs)
 
 
+# Firmware addition the Base chain tests need (prerequisite): connect at boot
+# instead of waiting for button0..3.
+BASE_AUTOSTART = "DSA_BASE_AUTOSTART"
+
+
 def base_hil(target_id: int) -> Image:
-    return Image(f"base_hil_{target_id}", BASE, DK, (CONFIGS / "base_hil.conf",),
-                 (f"CONFIG_DSA_TARGET_BEACON_ID={target_id}",))
+    defines = [f"CONFIG_DSA_TARGET_BEACON_ID={target_id}"]
+    if kconfig_has_symbol(BASE / "Kconfig", BASE_AUTOSTART):
+        defines.append(f"CONFIG_{BASE_AUTOSTART}=y")
+    return Image(f"base_hil_{target_id}", BASE, DK, (CONFIGS / "base_hil.conf",), tuple(defines))
 
 
 def base_release() -> Image:

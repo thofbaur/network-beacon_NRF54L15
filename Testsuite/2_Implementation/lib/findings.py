@@ -38,6 +38,9 @@ C_CASES = {
 }
 
 
-def finding(number: int) -> pytest.MarkDecorator:
-    """Strict expected failure caused by open finding `number`."""
-    return pytest.mark.xfail(strict=True, reason=f"Finding {number}: {OPEN_FINDINGS[number]}")
+def finding(*numbers: int) -> pytest.MarkDecorator:
+    """Strict expected failure caused by open finding(s) `numbers`. With
+    several numbers the test passes only once all of them are fixed; remove
+    each number with its fix."""
+    reason = "; ".join(f"Finding {n}: {OPEN_FINDINGS[n]}" for n in numbers)
+    return pytest.mark.xfail(strict=True, reason=reason)

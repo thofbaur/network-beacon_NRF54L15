@@ -18,24 +18,33 @@ import ble
 import firmware
 from boards import Boards, load_boards
 from dut import Dut
-from repo import PREREQ, kconfig_has_symbol, BEACON, CONTROL
+from repo import PREREQ, kconfig_has_symbol, BASE, BEACON, CONTROL
 
 
 class Lab:
     def __init__(self, boards: Boards):
         self.boards = boards
-        self.current: dict[int, str] = {}
+        self.current: dict[int, str] = {}  # image name per board, this session
+        self._app: dict[int, Path] = {}  # application folder per board, this session
         self._dut_a: Dut | None = None
 
     # ---- programming ----------------------------------------------------
     def ensure(self, serial: int, image: firmware.Image, erase: bool = False) -> None:
+        """Program `image` unless the board already runs it. The flash is
+        erased on the first programming of a session and whenever the
+        application changes: data another app (e.g. the Nordic LBS sample of
+        H7) left in flash otherwise corrupts the beacon's storage - seen as
+        0 contacts after the synthetic fill. Same-app updates keep the flash
+        (G10 relies on that)."""
         if self.current.get(serial) == image.name and not erase:
             return
+        erase = erase or self._app.get(serial) != image.app
         if serial == self.boards.dk_a.jlink_serial:
             self._close_a()
         firmware.build(image)
         firmware.flash(image, serial, erase=erase)
         self.current[serial] = image.name
+        self._app[serial] = image.app
         time.sleep(3.0)
 
     def ensure_a(self, image: firmware.Image, erase: bool = False) -> None:
@@ -133,6 +142,14 @@ def hil_beacon(lab) -> Lab:
 def require_force_id():
     if not kconfig_has_symbol(BEACON / "Kconfig", "DSA_DEV_FORCE_ID"):
         pytest.skip(f"{PREREQ}: CONFIG_DSA_DEV_FORCE_ID in Network_Beacon_nrf54/Kconfig")
+
+
+@pytest.fixture(scope="session")
+def require_base_autostart():
+    """The Base only connects after button0..3 is pressed on DK B."""
+    if not kconfig_has_symbol(BASE / "Kconfig", firmware.BASE_AUTOSTART):
+        pytest.skip(f"{PREREQ}: CONFIG_{firmware.BASE_AUTOSTART} in Network_Base_nrf54 "
+                    "(start connecting at boot, without pressing a button)")
 
 
 @pytest.fixture(scope="session")

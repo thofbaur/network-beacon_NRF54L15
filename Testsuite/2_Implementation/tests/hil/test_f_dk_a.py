@@ -66,15 +66,20 @@ def test_f3_timer_drift_against_pc_clock(lab):
     lab.ensure_a(firmware.beacon_hil())
     lab.reset_a()
     samples = []
+    missed = 0
     end = time.monotonic() + 3600
     while time.monotonic() < end:
         advert = lab.advert_a()
         t_pc = time.monotonic()
         result = ble.readout(advert, timeout=60)
-        assert result.tcv is not None
-        samples.append((t_pc, result.tcv[0]))
+        if result.tcv is None:  # readout dropped before the first packet: skip this sample
+            missed += 1
+        else:
+            samples.append((t_pc, result.tcv[0]))
         time.sleep(30)
     n = len(samples)
+    print(f"{missed} of {n + missed} readouts delivered no TIME_CONTACTS_VOLTAGE packet")
+    assert missed <= max(3, (n + missed) // 20), f"{missed} of {n + missed} readouts failed"
     mean_x = sum(x for x, _ in samples) / n
     mean_y = sum(y for _, y in samples) / n
     slope = sum((x - mean_x) * (y - mean_y) for x, y in samples) / sum((x - mean_x) ** 2 for x, _ in samples)

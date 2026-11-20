@@ -17,6 +17,7 @@ import ble
 import firmware
 import frames
 import synthetic
+from findings import finding
 from repo import git, latest_release_tag, REPO
 
 pytestmark = [pytest.mark.hil, pytest.mark.ble]
@@ -130,6 +131,7 @@ def test_g6_idle_connection_times_out(hil_beacon):
 
 
 @pytest.mark.slow
+@finding(1)  # flushes fail after nvs_clear(): the current boot's flushed contacts are missing
 def test_g7_reset_during_flash_write(lab):
     """Reset DK A at random moments while synthetic contacts are flushed,
     then read out: every record intact, counts consistent."""
@@ -150,6 +152,7 @@ def test_g7_reset_during_flash_write(lab):
 
 
 @pytest.mark.slow
+@finding(1)
 def test_g8_flushed_contacts_survive_reset(lab):
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_flash.conf",), suffix="_flash")
     lab.ensure_a(image, erase=True)
@@ -178,6 +181,7 @@ def test_g9_readout_duration_and_packet_size(hil_beacon):
 
 
 @pytest.mark.slow
+@finding(1)
 def test_g10_firmware_update_keeps_data(lab, tmp_path):
     tag = latest_release_tag()
     if tag is None:
@@ -206,6 +210,7 @@ def test_g10_firmware_update_keeps_data(lab, tmp_path):
 
 
 @pytest.mark.slow
+@finding(1, 2, 3)
 def test_g11_storage_full(lab):
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_full.conf",), suffix="_full")
     lab.ensure_a(image, erase=True)
