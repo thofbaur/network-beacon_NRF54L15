@@ -332,8 +332,13 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c9_motion_eco_override_scans_in_bursts` | Override on; advance 100 ms; advance 299.999 s; advance 1 ms | Burst 160/160; scan stops after 100 ms; next burst exactly after 300 s; 1 eco enter. |
 | `c9_eco_session_logged_only_on_real_transitions` | Override on, on, off, off | 1 enter, 1 leave; normal scanning restored. |
 | `c9_eco_override_keeps_normal_advertising_interval` | Override on | Adv min 144. |
-| `c9_manual_eco_mode_keeps_periodic_scan_bursts` | Command `P_SET_RAD_ACTIVE = 0`; advance 305 s | ≥ 1 new scan start. **Fails today – finding 4.** |
-| `c9_manual_eco_mode_can_be_left_by_command` | As above, then `P_SET_RAD_ACTIVE = 1` | Scan running; eco leave logged. **Fails today – finding 4.** |
+| `c9_manual_eco_mode_keeps_periodic_scan_bursts` | Command `P_SET_RAD_ACTIVE = 0`; advance 305 s | ≥ 1 new scan start (finding 4). |
+| `c9_manual_eco_mode_can_be_left_by_command` | As above; advance past the first burst, then in 10 ms steps until the next burst scans; `P_SET_RAD_ACTIVE = 1` | Burst within one period; eco leave logged; continuous scan with window 192 (finding 4). |
+| `c9_saved_eco_mode_scans_in_bursts_after_boot` | Stored radio record with mode 0 (eco); boot; advance 305 s | 1 eco enter, LED suspended, eco bit set, burst window 160, ≥ 1 new scan start (finding 4). |
+| `c9_eco_led_and_status_bit_same_for_both_triggers` | Command eco, command high; override on, override off | Each entry: LED suspend + eco bit set; each exit: LED resume + eco bit clear; 2 enter, 2 leave (finding 4). |
+| `c9_motion_override_ends_inside_manual_eco_keeps_bursts` | Command eco; override on, off; advance 305 s | 1 enter, 0 leave, no LED resume, eco bit stays set, new burst with window 160 (finding 4). |
+| `c9_leaving_eco_keeps_continuous_scan` | Command eco; advance 50 ms (inside a burst); command high; advance 2 periods | No further scan stop; scanning with window 192 (regression guard). |
+| `c9_eco_burst_start_failure_sets_scan_error` | Scan start fails; command eco; clear the failure; advance 305 s | Scan error bit set by the failed burst, cleared by the next good one (finding 4). |
 
 ---
 
@@ -362,6 +367,8 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c10_suspend_does_not_persist` | Active 1; suspend; resume | Still 1 save. |
 | `c10_firework_flickers_and_stops_cleanly` | Firework 1; advance 5 s; firework 0; advance 5 s | > 20 LED writes; all off; no further writes. |
 | `c10_firework_keeps_running_through_eco_suspend` | Firework 1; advance 1 s; suspend; advance 2 s | > 5 further LED writes. |
+| `c10_led_command_during_eco_does_not_restart_blinking` | Active 1; suspend; interval command 2 s; advance 3 intervals; resume; advance 2 s | No status LED write while suspended; blinking after resume (finding 4). |
+| `c10_firework_stop_during_eco_keeps_status_led_off` | Active 1; suspend; firework 1; advance 1 s; firework 0; advance 3 intervals | Status LED off, no further write (finding 4). |
 | `c10_saved_firework_starts_at_boot` | Record `{0, 00 14, 1}`; advance 2 s | > 5 LED writes. |
 | `c10_reset_restores_defaults` | Active 1, interval 3, then reset | Stored defaults (inactive, 20 s). |
 | `c10_missing_status_led_degrades_gracefully` | Configure error on pin 10; active 1; advance 40 s | No writes to pin 10, no crash. |

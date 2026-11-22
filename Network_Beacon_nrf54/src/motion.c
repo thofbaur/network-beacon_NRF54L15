@@ -11,7 +11,6 @@
 
 #include "common_include.h"
 #include "device.h"
-#include "led.h"
 #include "motion.h"
 #include "param_storage.h"
 #include "radio.h"
@@ -126,9 +125,10 @@ static void motion_enter_eco(void)
 		return;
 	}
 	eco_active = true;
+	/* LED, eco status bit and eco log follow in radio.c, the same as
+	 * for manual eco mode (P_SET_RAD_ACTIVE = 0).
+	 */
 	radio_set_eco_override(true);
-	led_suspend_blinking();
-	device_set_network_status_bits(ECO_MODE_MASK, ECO_MODE_MASK);
 	printk("Motion: no activity for %u s, entering energy conservation mode\n",
 	       params_motion.timeout_s);
 }
@@ -140,8 +140,6 @@ static void motion_exit_eco(void)
 	}
 	eco_active = false;
 	radio_set_eco_override(false);
-	led_resume_blinking();
-	device_set_network_status_bits(ECO_MODE_MASK, 0);
 	printk("Motion: activity detected, leaving energy conservation mode\n");
 }
 

@@ -105,7 +105,7 @@ hides addresses).
 |---|---|
 | Input | Full readout; negotiated MTU from the BLE stack |
 | Implementation | `test_g9_readout_duration_and_packet_size` |
-| Expected result | No notification > MTU − 3; duration < 30 s. Run on Windows **and** macOS. |
+| Expected result | All 500 contacts, link ended by the beacon; no notification > MTU − 3; duration < 30 s. Run on Windows **and** macOS. The `finished` packet is not required here (finding 10, G13). |
 
 ### G10 – Firmware update with data on the device (slow)
 
@@ -129,4 +129,12 @@ hides addresses).
 |---|---|
 | Input | Full readout from the computer, whose address is not in `radio_ids.c` |
 | Implementation | `test_g12_unknown_central_can_read_out` |
-| Expected result | Today: all 500 contacts delivered. **Invert when the readout-security decision adds a protection.** |
+| Expected result | Today: all 500 contacts delivered (`finished` not required, finding 10). **Invert when the readout-security decision adds a protection.** |
+
+### G13 – `finished` in every readout (slow)
+
+| | |
+|---|---|
+| Input | 100 × (reset DK A, full readout of the 500 synthetic contacts) |
+| Implementation | `test_g13_finished_delivered_in_every_readout` |
+| Expected result | Every readout ends with the `finished` control packet. **Expected to fail today – finding 10** (about 1–3 in 40 readouts lose it on Windows; 2026-11-22). |

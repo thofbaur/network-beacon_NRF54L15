@@ -290,7 +290,10 @@ static void radio_apply_command(uint8_t parameter, uint16_t value)
  * ECO_ACTIVITY) and returns BLE_UPDATE_*_ERROR bits. Caller must hold
  * radio_operation_lock. Used by both the manually-persisted radio mode
  * (P_SET_RAD_ACTIVE) and motion.c's temporary, non-persisted override, so
- * the two never diverge in how "eco" is actually implemented.
+ * the two never diverge in how "eco" is actually implemented: everything
+ * eco mode does (eco session log, status LED off, eco bit in the network
+ * status, scan bursts) is switched here, on a real change of the applied
+ * mode, whichever trigger caused it.
  *
  * Advertising keeps a normal, continuous parameter set in both modes.
  * Scanning differs: HIGH_ACTIVITY scans continuously; ECO_ACTIVITY scans in
@@ -305,8 +308,12 @@ static uint8_t radio_apply_mode_locked(uint8_t mode)
 	if (mode != last_applied_mode) {
 		if (mode == ECO_ACTIVITY) {
 			eco_log_enter();
+			led_suspend_blinking();
+			device_set_network_status_bits(ECO_MODE_MASK, ECO_MODE_MASK);
 		} else {
 			eco_log_leave();
+			led_resume_blinking();
+			device_set_network_status_bits(ECO_MODE_MASK, 0);
 		}
 		last_applied_mode = mode;
 	}
@@ -347,8 +354,9 @@ static uint8_t radio_apply_mode_locked(uint8_t mode)
 	if (mode == ECO_ACTIVITY) {
 		scan_params.interval = params_radio.eco_scan_window;
 		scan_params.window = params_radio.eco_scan_window;
-		scan_runtime_fault = false;
-		radio_update_scan_status();
+		/* The scan error bit is kept until the first burst
+		 * (immediately) shows whether scanning works.
+		 */
 		k_work_reschedule(&eco_scan_work, K_NO_WAIT);
 	} else {
 		scan_params.interval = params_radio.scan_interval;
@@ -429,6 +437,13 @@ void radio_command_commit(void)
  * (5 minutes by default) is far beyond what the BLE scan-interval field can
  * express (max ~10.24 s), so this alternates short scan bursts with the
  * radio off in between rather than setting a single scan parameter.
+ *
+ * Runs for eco mode from either trigger (P_SET_RAD_ACTIVE = 0 or the motion
+ * override): it checks the mode radio_apply_mode_locked() last applied, not
+ * the trigger. A handler already waiting for the lock when the mode changes
+ * back to HIGH_ACTIVITY therefore returns without touching the continuous
+ * scan. Burst start/stop failures set the scan error bit like the
+ * continuous scan does; the next successful burst start clears it.
  */
 static void eco_scan_handler(struct k_work *work)
 {
@@ -437,7 +452,7 @@ static void eco_scan_handler(struct k_work *work)
 	ARG_UNUSED(work);
 
 	k_mutex_lock(&radio_operation_lock, K_FOREVER);
-	if (!eco_override_active) {
+	if (last_applied_mode != ECO_ACTIVITY) {
 		k_mutex_unlock(&radio_operation_lock);
 		return;
 	}
@@ -446,6 +461,8 @@ static void eco_scan_handler(struct k_work *work)
 		err = bt_le_scan_stop();
 		if (err && err != -EALREADY) {
 			printk("Energy-conservation scan burst stop failed (err %d)\n", err);
+			scan_runtime_fault = true;
+			radio_update_scan_status();
 		}
 		eco_scan_burst_active = false;
 		k_work_reschedule(&eco_scan_work,
@@ -454,7 +471,11 @@ static void eco_scan_handler(struct k_work *work)
 		err = bt_le_scan_start(&scan_params, scan_cb);
 		if (err && err != -EALREADY) {
 			printk("Energy-conservation scan burst start failed (err %d)\n", err);
+			scan_runtime_fault = true;
+		} else {
+			scan_runtime_fault = false;
 		}
+		radio_update_scan_status();
 		eco_scan_burst_active = true;
 		/* Convert the BLE-unit burst window back to milliseconds
 		 * (inverse of scan_ms_to_units's ms*8/5) for the wall-clock

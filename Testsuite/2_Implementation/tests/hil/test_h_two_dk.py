@@ -1,4 +1,4 @@
-"""H1-H10 - hardware tests with DK A (beacon under test) and DK B in a
+"""H1-H11 - hardware tests with DK A (beacon under test) and DK B in a
 changing role: Commander (Control with UART commands), Beacon partner,
 Base, or Scan_New_Tags. See 1_Specification/H_hil_two_dk.md.
 """
@@ -268,3 +268,36 @@ def test_h10_contact_detection_rate(hil_beacon, partner_beacon):
     # 120 ms scan window every 7 s, partner advertising every 90-120 ms:
     # about 8.6 windows/min with ~1 advert each.
     assert 3 <= rate <= 30, f"unexpected contact rate {rate:.1f}/min"
+
+
+ECO_PERIOD_S = 20  # configs/hil_eco.conf
+RADIO_STATUS_SCAN_ERROR = 0x01
+ECO_MODE_MASK = 0x80
+
+
+def test_h11_eco_mode_scans_in_bursts(lab):
+    """DK A boots in eco mode (the mode P_SET_RAD_ACTIVE = 0 selects) and
+    must keep scanning in bursts: contacts with DK B arrive, at least one
+    burst period apart. Finding 4: the old firmware recorded none."""
+    lab.ensure_b(firmware.beacon_partner())
+    partner = lab.boards.dk_b.beacon_id
+    lab.ensure_a(firmware.beacon_hil((firmware.CONFIGS / "hil_eco.conf",), suffix="_eco"))
+    lab.reset_a()
+    advert = lab.advert_a()
+    assert advert.network_status & ECO_MODE_MASK, "eco bit not advertised in eco mode"
+    ble.readout(advert)  # drain the synthetic data
+    time.sleep(5 * ECO_PERIOD_S)
+    advert = lab.advert_a()
+    assert not advert.mfg[1] & RADIO_STATUS_SCAN_ERROR, "scan error bit set in eco mode"
+    result = ble.readout(advert)
+    timers = sorted({c[1] for c in result.contacts
+                     if c[0] == partner and not synthetic.contact_is_synthetic(c)})
+    # One 100 ms burst can straddle a second boundary: times within 2 s are
+    # one burst.
+    bursts = [t for i, t in enumerate(timers) if i == 0 or t - timers[i - 1] > 2]
+    print(f"contact times with DK B: {timers}; bursts at {bursts}")
+    assert len(bursts) >= 2, (f"contacts with DK B in {len(bursts)} burst(s) during "
+                              f"{5 * ECO_PERIOD_S} s of eco mode: the scan bursts do not run")
+    gaps = [b - a for a, b in zip(bursts, bursts[1:])]
+    # Continuous scanning would give gaps of about 7 s (scan interval).
+    assert min(gaps) >= ECO_PERIOD_S - 3, f"contact times {timers}: gaps {gaps} shorter than the burst period"

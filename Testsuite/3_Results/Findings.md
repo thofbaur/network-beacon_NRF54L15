@@ -11,12 +11,13 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 | 1 | High | Stored contacts are wiped on every reboot (details below) | C1 `contacts_survive_reboot`, `incompatible_format_is_cleared_and_store_usable_in_same_boot`, `power_cut_at_every_write_contacts`; C3 `contacts_in_flash_survive_boot`, `saved_parameters_loaded_when_contacts_pending_at_boot`; hardware: F1, G7, G8, G10, G11, I6 | 2026-10-02 | Fixed (commit "Fix B1: contact flash survives a reboot", 2026-11-22; host, F1/G7/G8/G10 on DK A, I6 on tag 153) |
 | 2 | Medium | Data levels 5–7 are never advertised | C3 `data_level_5_reported_above_100000_contacts`; G11 | 2026-10-02 | Open |
 | 3 | Medium | The storage-full bit is never set | C3 `storage_full_bit_set_when_contacts_are_discarded`, C4 `self_report_storage_full_is_signalled`; G11 | 2026-10-02 | Open |
-| 4 | High | Manual eco mode stops scanning for good | C9 `manual_eco_mode_keeps_periodic_scan_bursts`, `manual_eco_mode_can_be_left_by_command`; H2 | 2026-10-02 | Open |
+| 4 | High | Manual eco mode stops scanning for good (details below) | C9 `manual_eco_mode_keeps_periodic_scan_bursts`, `manual_eco_mode_can_be_left_by_command`, `saved_eco_mode_scans_in_bursts_after_boot`, `eco_led_and_status_bit_same_for_both_triggers`, `motion_override_ends_inside_manual_eco_keeps_bursts`, `eco_burst_start_failure_sets_scan_error`; C10 `led_command_during_eco_does_not_restart_blinking`, `firework_stop_during_eco_keeps_status_led_off`; hardware: H11, H2 | 2026-10-02 | Fixed (commit "Fix B3: manual eco mode behaves like automatic eco", 2026-11-22; host, E1/E2, quick hardware suite and H11 on DK A, leaving by command checked once, automatic eco on tag 153; H2 waits for Q7) |
 | 5 | Low | Logger drops `DSA_NUS_FLAG_VOLTAGE` packets | B1 `voltage_package_is_decoded`, D1 `voltage_flag_decoded_by_both` | 2026-10-02 | Open |
 | 6 | Low | Logger `--exclude` / `--omit-*` options have no effect | B3 `exclude_option_omits_matching_lines` | 2026-10-02 | Open |
 | 7 | Low | Logger crashes with a traceback when the COM port disappears | B6 `lost_port_is_reported_as_error` | 2026-10-02 | Open |
 | 8 | Low | Scan_New_Tags workflow gap and outdated HowTo | A3 `read_tags_csv_is_accepted_by_generate_ids`, `howto_matches_generate_ids_cli`; H7 works around it | 2026-10-02 | Open |
 | 9 | Low | Release build still contains printk | E3 `release_build_config` with `--release-build-dir .build/west/beacon_release` | 2026-10-02 | Open |
+| 10 | Medium | Last notification (`finished`) sometimes lost because the beacon disconnects right after it (details below) | G13 | 2026-11-22 | Open |
 
 ## Details
 
@@ -102,6 +103,55 @@ commands are received; the mode is persisted, so the tag stays deaf after a
 reboot. DECISIONS 2026-08-07 says manual eco should behave like automatic
 eco. Fix direction: run bursts whenever the effective mode is eco.
 
+Reanalysis 2026-11-22: the same path runs at boot (`radio_start()` applies
+the saved mode), so a beacon with eco saved is deaf from every boot; a
+reflash without erase keeps the saved mode. Manual eco also differed from
+automatic eco in two more points: the status LED kept blinking and the eco
+bit (network status bit 7) was not set, because `motion.c` switched both
+itself. A burst start failure was printed only (scan error bit cleared on
+entering eco), and an LED or firework command during eco restarted the
+status blink (both triggers).
+
+Fix (2026-11-22, both triggers now behave the same):
+
+1. `radio_apply_mode_locked()` switches everything eco mode does on a real
+   change of the applied mode: eco log, `led_suspend_blinking()` /
+   `led_resume_blinking()`, eco bit, scan bursts. `motion.c` only sets its
+   override.
+2. `eco_scan_handler()` checks the applied mode (`last_applied_mode`), not
+   the motion override.
+3. A failed burst start or stop sets the scan error bit; the next good burst
+   start clears it (same rule as the continuous scan).
+4. `led.c` remembers the suspend: no status blink is scheduled while in eco,
+   also not by an LED or firework command.
+
+No storage change (`dsa/radio2`): a beacon deaf because of a saved eco mode
+bursts again after the update and can be switched back by command.
+
+Hardware 2026-11-22 (DK A): H11 passed (`3_Results/2026-11-22_165851`):
+contacts with DK B at uptime 20, 40, 60, 80, 100 s, one per 20 s burst; eco
+bit set, scan error bit clear. On the old firmware H11 fails (no eco bit).
+Leaving by command checked once with a one-off Control build aimed at DK A
+(`3_Results/2026-11-22_B3_leave_eco_by_command_…`): received in the third
+burst, eco bit cleared, 1 eco session 0..60 s. H2 (automated) waits for Q7.
+Test defect fixed: `c9_manual_eco_mode_can_be_left_by_command` checked for a
+scan at 305 s, between two bursts; it now waits for the next burst.
+
+Automatic eco on tag 153 (2026-11-22, `3_Results/2026-11-22_B3_tag153_automatic_eco_…`,
+overlay `configs/tag_motion_eco.conf`): eco entered after 30 s still (eco bit
+set, scan error clear), contacts with DK B at uptime 34, 54, 74, 94 s (one
+per 20 s burst), status LED dark (tester); after the movement the LED blinks
+again, eco bit clear, 1 eco session 34..106 s.
+
+Regression run 2026-11-22: E1/E2 9 passed; quick hardware suite
+(`3_Results/2026-11-22_182904`) 19 passed, G9 failed once (`finished` packet
+missing after 500 contacts) and passed 3 times alone - intermittent, not in
+the changed code. Three test defects fixed on the way: `hil_beacon` erases
+DK A when it switches from another image (since finding 1 is fixed, F2's
+flushed contacts survived into G1/G2); the G tests put DK B on the Control
+release image (its real contacts broke the exact counts of G5); F1 accepts
+the end of the test summary when RTT drops the last line.
+
 ### 5 – Logger drops VOLTAGE packets
 
 `parse_payload()` has no branch for `DSA_NUS_FLAG_VOLTAGE` (0x03); the Base
@@ -131,3 +181,24 @@ option and sequential IDs.
 `CONFIG_NCS_BOOT_BANNER=y` selects `PRINTK`. Every `printk()` stays in the
 production image (output goes nowhere because the console is off – flash
 and CPU cost only). Fix candidate: `CONFIG_NCS_BOOT_BANNER=n`.
+
+### 10 – `finished` lost when the beacon disconnects right after it
+
+After the eco log, `nus.c` sends the `finished` control packet with
+`nus_send_confirmed()` and, once the stack reports it sent, disconnects at
+once (`disconnect_when_sent`). In 2026-11-22 readout loops on DK A with the
+computer's adapter (Windows), the computer missed `finished` in 3 of 15, 0
+of 20 and 3 of 40 readouts with the B3 firmware and in 1 of 40 with the
+firmware before it; all 500 contacts and the 10 self-reports arrived every
+time, and the RTT log shows `Sent finished message` before the disconnect.
+Two harness changes (reading the queued notifications on every exit path,
+waiting 1 s for late ones) did not change the rate, so the notification is
+lost below the test code, most likely in the computer's Bluetooth stack when
+the link ends just after it. Not yet checked: whether the Base (Zephyr
+central) or the logger is affected (a readout without `finished`).
+
+Fix direction: after `finished`, wait for the central to disconnect, with a
+timeout (about 1 s), before the beacon disconnects itself. G9 and G12 no
+longer require `finished`; G13 (slow, 100 readouts) is marked with this
+finding.
+

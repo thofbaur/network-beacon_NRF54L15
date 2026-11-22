@@ -72,15 +72,15 @@ clean checkout. Build output is regenerated in `.build/` (git-ignored).
 | E Builds | E1 beacon, E2 other apps, E3 release guard | nRF Connect SDK | ✅ | every PR |
 | F DK A | F1 storage on target, F2 boot smoke, F3 drift, F4 watchdog | DK A | ⚙️ | before release |
 | G DK A + Bluetooth | G1–G12 advertisement, readout, interruptions, resets, update, full storage, open readout | DK A + adapter | ⚙️ | before release |
-| H DK A + DK B | H1–H10 commands, eco, contacts, Base chain, scanner, concurrency, several beacons, detection rate | 2 DKs | ⚙️ | before release |
+| H DK A + DK B | H1–H11 commands, eco, contacts, Base chain, scanner, concurrency, several beacons, detection rate | 2 DKs | ⚙️ | before release |
 | I Tag | I1–I10 | tags + lab | 👤 / 👤→✅ | before deployment |
 
-## Current state (2026-11-21)
+## Current state (2026-11-22)
 
-Default run: **1262 passed, 45 skipped, 11 xfailed**. The skips are hardware
-tests and missing prerequisites. The xfails are the open findings 2–8 in the
-code under test – see `3_Results/Findings.md` (finding 1 fixed in the code,
-hardware confirmation open). The build matrix (E1/E2,
+Default run: **1271 passed, 47 skipped, 9 xfailed**. The skips are hardware
+tests and missing prerequisites. The xfails are the open findings 2, 3 and
+5–8 in the code under test (finding 10 only marks the slow G13) – see `3_Results/Findings.md` (findings 1 and 4
+fixed). The build matrix (E1/E2,
 9 images) passed against NCS v3.3.0 and the F1 on-board app builds.
 
 ## Known defects and regressions
@@ -92,7 +92,7 @@ It reports as `xfailed`, so a green run means nothing new is broken.
 - New finding: add it to `Findings.md` and `OPEN_FINDINGS`, mark the failing tests.
 - A test blocked by several findings gets `@finding(1, 2, 3)`; it passes
   only when all are fixed, so remove each number with its fix.
-- Hardware tests marked today: G11 (findings 2, 3).
+- Hardware tests marked today: G11 (findings 2, 3), G13 (finding 10).
 - Finding fixed: the marked tests pass, pytest reports `XPASS(strict)` as a
   failure. Remove the marks in the same commit as the fix and close the finding.
 

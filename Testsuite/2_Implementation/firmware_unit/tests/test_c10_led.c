@@ -274,6 +274,39 @@ MT_TEST(c10_missing_status_led_degrades_gracefully)
 	MT_ASSERT_EQ(0, shim_gpio_set_count(STATUS_PIN));
 }
 
+MT_TEST(c10_led_command_during_eco_does_not_restart_blinking)
+{
+	int sets;
+
+	led_init();
+	command(P_MAIN_LED_ACTIVE, 1);
+	led_suspend_blinking();
+	command(P_MAIN_LED_INTERVAL_S, 2);
+	sets = shim_gpio_set_count(STATUS_PIN);
+	shim_advance_ms(3 * INTERVAL_MS);
+	MT_ASSERT_MSG(sets == shim_gpio_set_count(STATUS_PIN),
+		      "an LED command during eco mode restarted the status blink");
+	led_resume_blinking();
+	shim_advance_ms(2000);
+	MT_ASSERT_EQ(1, shim_gpio_output(STATUS_PIN));
+}
+
+MT_TEST(c10_firework_stop_during_eco_keeps_status_led_off)
+{
+	int sets;
+
+	led_init();
+	command(P_MAIN_LED_ACTIVE, 1);
+	led_suspend_blinking();
+	command(P_MAIN_FIREWORK_ACTIVE, 1);
+	shim_advance_ms(1000);
+	command(P_MAIN_FIREWORK_ACTIVE, 0);
+	MT_ASSERT_EQ(0, shim_gpio_output(STATUS_PIN));
+	sets = shim_gpio_set_count(STATUS_PIN);
+	shim_advance_ms(3 * INTERVAL_MS);
+	MT_ASSERT_EQ(sets, shim_gpio_set_count(STATUS_PIN));
+}
+
 MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c10_default_is_no_blinking),
 	MT_CASE(c10_enabled_status_led_blinks_once_per_interval),
@@ -292,4 +325,6 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c10_firework_keeps_running_through_eco_suspend),
 	MT_CASE(c10_saved_firework_starts_at_boot),
 	MT_CASE(c10_reset_restores_defaults),
-	MT_CASE(c10_missing_status_led_degrades_gracefully))
+	MT_CASE(c10_missing_status_led_degrades_gracefully),
+	MT_CASE(c10_led_command_during_eco_does_not_restart_blinking),
+	MT_CASE(c10_firework_stop_during_eco_keeps_status_led_off))

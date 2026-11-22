@@ -133,8 +133,12 @@ def lab(boards):
 
 @pytest.fixture
 def hil_beacon(lab) -> Lab:
-    """DK A runs the hil beacon build, freshly reset (500 contacts in RAM)."""
-    lab.ensure_a(firmware.beacon_hil())
+    """DK A runs the hil beacon build, freshly reset (500 contacts in RAM).
+    Switching from another image erases the flash: since finding 1 is fixed,
+    contacts an earlier image flushed (e.g. F2 with hil_flash.conf) survive
+    the update and would add to the 500."""
+    image = firmware.beacon_hil()
+    lab.ensure_a(image, erase=lab.current.get(lab.boards.dk_a.jlink_serial) != image.name)
     lab.reset_a()
     return lab
 

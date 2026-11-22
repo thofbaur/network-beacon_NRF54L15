@@ -76,6 +76,10 @@ static bool led_ready;
 static bool led_on;
 static bool self_report_led_ready;
 static bool firework_running;
+/* Set while eco mode is active (led_suspend_blinking): no status blink is
+ * scheduled, also not by an LED command received during eco mode.
+ */
+static bool led_suspended;
 #if MOTION_ECO_LED_PRESENT
 static const struct gpio_dt_spec eco_led = GPIO_DT_SPEC_GET(MOTION_ECO_LED_NODE, gpios);
 static bool eco_led_ready;
@@ -145,7 +149,7 @@ static int eco_led_set(bool on)
 
 static void led_schedule_next_blink(void)
 {
-	if (led_ready && params_led.led_active) {
+	if (led_ready && params_led.led_active && !led_suspended) {
 		k_work_reschedule(&led_blink_work,
 				  K_SECONDS(params_led.interval_s));
 	}
@@ -157,8 +161,9 @@ static void led_stop_blinking(void)
 	led_set(false);
 }
 
-/* Temporary, non-persisted suspend/resume for automatic energy-conservation
- * triggers. Does not touch params_led or go through led_params_save().
+/* Temporary, non-persisted suspend/resume for eco mode, called by radio.c
+ * for both triggers (P_SET_RAD_ACTIVE = 0 and the motion override). Does
+ * not touch params_led or go through led_params_save().
  *
  * CONFIG_DSA_DEV_ECO_LED_INDICATOR keeps a solid LED lit instead of off
  * while conserving energy, as a development-time visual aid. It works
@@ -167,6 +172,7 @@ static void led_stop_blinking(void)
  */
 void led_suspend_blinking(void)
 {
+	led_suspended = true;
 	led_stop_blinking();
 #if MOTION_ECO_LED_PRESENT
 	if (IS_ENABLED(CONFIG_DSA_DEV_ECO_LED_INDICATOR)) {
@@ -177,6 +183,7 @@ void led_suspend_blinking(void)
 
 void led_resume_blinking(void)
 {
+	led_suspended = false;
 #if MOTION_ECO_LED_PRESENT
 	if (IS_ENABLED(CONFIG_DSA_DEV_ECO_LED_INDICATOR)) {
 		eco_led_set(false);
@@ -189,7 +196,7 @@ static void led_blink_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
 
-	if (!led_ready || !params_led.led_active) {
+	if (!led_ready || !params_led.led_active || led_suspended) {
 		led_set(false);
 		return;
 	}
@@ -280,7 +287,9 @@ static void led_firework_stop(void)
 	led_set(false);
 	self_report_led_set(false);
 #if MOTION_ECO_LED_PRESENT
-	eco_led_set(false);
+	/* In eco mode the dev indicator stays lit, as after led_suspend_blinking(). */
+	eco_led_set(led_suspended &&
+		    IS_ENABLED(CONFIG_DSA_DEV_ECO_LED_INDICATOR));
 #endif
 	led_schedule_next_blink();
 }

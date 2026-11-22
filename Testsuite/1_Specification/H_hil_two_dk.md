@@ -54,7 +54,7 @@ LED active, `0x22` LED interval, `0x64` RSSI network, `0x65` RSSI location,
 | Requirements | **Prerequisite:** Commander; Bluetooth adapter |
 | Input | `CMD a 0x87 10` (burst period 10 s); `CMD a 0x8D 0` (eco); wait 5 s; `CMD a 0x8D 1 15000` (advertised for 15 s); BLE readout from the computer; `CMD a 0x8C 0` (cleanup) |
 | Implementation | `test_h2_manual_eco_mode_round_trip` |
-| Expected result | RTT `Command parameter 0x8d value 1` within 5 s; readout contains exactly 1 eco session with 0 < leave − enter < 120 s. **Expected to fail today – finding 4.** |
+| Expected result | RTT `Command parameter 0x8d value 1` within 5 s; readout contains exactly 1 eco session with 0 < leave − enter < 120 s (finding 4). Not run yet (Q7); checked once 2026-11-22 with a one-off Control build aimed at DK A (`3_Results/2026-11-22_B3_leave_eco_by_command_…`). |
 
 ### H3 – Contact detection with a partner beacon
 
@@ -123,3 +123,12 @@ need it to start connecting at boot (`hil/firmware.py` sets the option in the
 | Input | DK B = partner at ~1 m; drain DK A; wait 10 min; readout |
 | Implementation | `test_h10_contact_detection_rate` |
 | Expected result | 3–30 contacts/min with DK B (≈ 8.6 expected: 120 ms scan window every 7 s); rate printed. |
+
+### H11 – Eco mode scans in bursts
+
+| | |
+|---|---|
+| Input | DK B = partner beacon; DK A = hil build + `2_Implementation/configs/hil_eco.conf` (boots in eco mode, the mode `P_SET_RAD_ACTIVE = 0` selects; burst period 20 s); scan the advertisement; drain; wait 100 s; scan; readout |
+| Requirements | Bluetooth adapter |
+| Implementation | `test_h11_eco_mode_scans_in_bursts` |
+| Expected result | Eco bit (network status bit 7) set; scan error bit clear; contacts with DK B in ≥ 2 bursts (times within 2 s = one burst), bursts ≥ 17 s apart (continuous scanning: about 7 s) (finding 4). |

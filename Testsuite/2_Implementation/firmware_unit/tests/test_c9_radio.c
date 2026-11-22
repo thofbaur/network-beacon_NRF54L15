@@ -459,18 +459,127 @@ MT_TEST(c9_manual_eco_mode_keeps_periodic_scan_bursts)
 
 MT_TEST(c9_manual_eco_mode_can_be_left_by_command)
 {
+	int64_t waited_ms = 0;
+
 	boot();
 	send_command(OWN_ID, P_SET_RAD_ACTIVE, 0);
-	shim_advance_ms((int64_t)(ECO_PERIOD_S + 5) * 1000);
-	if (!shim_bt.scanning) {
-		/* Give it the chance of one burst window; a command can only be
-		 * received while scanning.
-		 */
-		MT_ASSERT_MSG(false, "no scan active in manual eco mode - a "
-				     "P_SET_RAD_ACTIVE=1 command cannot be received");
+	/* Past the first burst, then wait for the next one: a command can only
+	 * be received while a burst scans.
+	 */
+	shim_advance_ms(1000);
+	while (!shim_bt.scanning && waited_ms <= (int64_t)ECO_PERIOD_S * 1000) {
+		shim_advance_ms(10);
+		waited_ms += 10;
 	}
+	MT_ASSERT_MSG(shim_bt.scanning, "no scan burst within one period in manual eco "
+			      "mode - a P_SET_RAD_ACTIVE=1 command cannot be received");
 	send_command(OWN_ID, P_SET_RAD_ACTIVE, 1);
 	MT_ASSERT_EQ(1, fake_peers.eco_leave_calls);
+	MT_ASSERT(shim_bt.scanning);
+	MT_ASSERT_EQ(SCAN_WINDOW_UNITS, shim_bt.scan_param.window);
+}
+
+static void put_default_radio_record(uint8_t mode)
+{
+	uint8_t stored[17];
+
+	sys_put_be16(ADV_MIN_UNITS, &stored[0]);
+	sys_put_be16(ADV_MAX_UNITS, &stored[2]);
+	sys_put_be16(CONFIG_DSA_ECO_ADV_INTERVAL_MIN_MS * 8 / 5, &stored[4]);
+	sys_put_be16(CONFIG_DSA_ECO_ADV_INTERVAL_MAX_MS * 8 / 5, &stored[6]);
+	sys_put_be16(SCAN_INTERVAL_UNITS, &stored[8]);
+	sys_put_be16(SCAN_WINDOW_UNITS, &stored[10]);
+	sys_put_be16(ECO_WINDOW_UNITS, &stored[12]);
+	sys_put_be16(ECO_PERIOD_S, &stored[14]);
+	stored[16] = mode;
+	put_radio_record(stored);
+}
+
+MT_TEST(c9_saved_eco_mode_scans_in_bursts_after_boot)
+{
+	int starts;
+
+	put_default_radio_record(0);
+	boot();
+	MT_ASSERT(!(device_get_storage_faults() & STORAGE_FAULT_RADIO_PARAMS));
+	MT_ASSERT_EQ(1, fake_peers.eco_enter_calls);
+	MT_ASSERT_EQ(1, fake_peers.led_suspend_calls);
+	MT_ASSERT(device_get_network_status() & ECO_MODE_MASK);
+	MT_ASSERT_EQ(ECO_WINDOW_UNITS, shim_bt.scan_param.window);
+	starts = shim_bt.scan_start_calls;
+	shim_advance_ms((int64_t)(ECO_PERIOD_S + 5) * 1000);
+	MT_ASSERT_MSG(shim_bt.scan_start_calls > starts,
+		      "a beacon booting with eco mode saved never starts a scan burst");
+}
+
+MT_TEST(c9_eco_led_and_status_bit_same_for_both_triggers)
+{
+	boot();
+	/* manual trigger */
+	send_command(OWN_ID, P_SET_RAD_ACTIVE, 0);
+	MT_ASSERT_EQ(1, fake_peers.led_suspend_calls);
+	MT_ASSERT(device_get_network_status() & ECO_MODE_MASK);
+	send_command(OWN_ID, P_SET_RAD_ACTIVE, 1);
+	MT_ASSERT_EQ(1, fake_peers.led_resume_calls);
+	MT_ASSERT(!(device_get_network_status() & ECO_MODE_MASK));
+	/* motion trigger */
+	radio_set_eco_override(true);
+	MT_ASSERT_EQ(2, fake_peers.led_suspend_calls);
+	MT_ASSERT(device_get_network_status() & ECO_MODE_MASK);
+	radio_set_eco_override(false);
+	MT_ASSERT_EQ(2, fake_peers.led_resume_calls);
+	MT_ASSERT(!(device_get_network_status() & ECO_MODE_MASK));
+	MT_ASSERT_EQ(2, fake_peers.eco_enter_calls);
+	MT_ASSERT_EQ(2, fake_peers.eco_leave_calls);
+}
+
+MT_TEST(c9_motion_override_ends_inside_manual_eco_keeps_bursts)
+{
+	int starts;
+
+	boot();
+	send_command(OWN_ID, P_SET_RAD_ACTIVE, 0);
+	radio_set_eco_override(true);
+	radio_set_eco_override(false);
+	MT_ASSERT_EQ(1, fake_peers.eco_enter_calls);
+	MT_ASSERT_EQ(0, fake_peers.eco_leave_calls);
+	MT_ASSERT_EQ(0, fake_peers.led_resume_calls);
+	MT_ASSERT(device_get_network_status() & ECO_MODE_MASK);
+	starts = shim_bt.scan_start_calls;
+	shim_advance_ms((int64_t)(ECO_PERIOD_S + 5) * 1000);
+	MT_ASSERT(shim_bt.scan_start_calls > starts);
+	MT_ASSERT_EQ(ECO_WINDOW_UNITS, shim_bt.scan_param.window);
+}
+
+MT_TEST(c9_leaving_eco_keeps_continuous_scan)
+{
+	int stops;
+
+	boot();
+	send_command(OWN_ID, P_SET_RAD_ACTIVE, 0);
+	shim_advance_ms(50); /* inside a burst */
+	send_command(OWN_ID, P_SET_RAD_ACTIVE, 1);
+	MT_ASSERT(shim_bt.scanning);
+	MT_ASSERT_EQ(SCAN_WINDOW_UNITS, shim_bt.scan_param.window);
+	stops = shim_bt.scan_stop_calls;
+	shim_advance_ms((int64_t)ECO_PERIOD_S * 2000);
+	MT_ASSERT_EQ(stops, shim_bt.scan_stop_calls);
+	MT_ASSERT(shim_bt.scanning);
+	MT_ASSERT_EQ(SCAN_WINDOW_UNITS, shim_bt.scan_param.window);
+}
+
+MT_TEST(c9_eco_burst_start_failure_sets_scan_error)
+{
+	boot();
+	MT_ASSERT(!(device_get_radio_status() & RADIO_STATUS_SCAN_ERROR));
+	shim_bt.scan_start_err = -EIO;
+	send_command(OWN_ID, P_SET_RAD_ACTIVE, 0);
+	MT_ASSERT_MSG(device_get_radio_status() & RADIO_STATUS_SCAN_ERROR,
+		      "a failed eco scan burst must set the scan error bit");
+	shim_bt.scan_start_err = 0;
+	shim_advance_ms((int64_t)(ECO_PERIOD_S + 5) * 1000);
+	MT_ASSERT(shim_bt.scanning || shim_bt.scan_start_calls > 1);
+	MT_ASSERT(!(device_get_radio_status() & RADIO_STATUS_SCAN_ERROR));
 }
 
 MT_MAIN_WITH_SETUP(setup,
@@ -505,4 +614,9 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c9_eco_session_logged_only_on_real_transitions),
 	MT_CASE(c9_eco_override_keeps_normal_advertising_interval),
 	MT_CASE(c9_manual_eco_mode_keeps_periodic_scan_bursts),
-	MT_CASE(c9_manual_eco_mode_can_be_left_by_command))
+	MT_CASE(c9_manual_eco_mode_can_be_left_by_command),
+	MT_CASE(c9_saved_eco_mode_scans_in_bursts_after_boot),
+	MT_CASE(c9_eco_led_and_status_bit_same_for_both_triggers),
+	MT_CASE(c9_motion_override_ends_inside_manual_eco_keeps_bursts),
+	MT_CASE(c9_leaving_eco_keeps_continuous_scan),
+	MT_CASE(c9_eco_burst_start_failure_sets_scan_error))

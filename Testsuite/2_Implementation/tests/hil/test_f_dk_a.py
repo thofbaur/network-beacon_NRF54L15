@@ -24,9 +24,13 @@ def test_f1_flash_ring_store_on_target(lab):
     lab.ensure_a(image)
     dut = lab.dut_a
     dut.reset()
-    end = dut.wait_for(r"PROJECT EXECUTION (SUCCESSFUL|FAILED)", timeout=300)
-    failed = [line for line in dut.lines if re.search(r"FAIL - test_", line)]
-    assert end.group(1) == "SUCCESSFUL", "on-target storage tests failed: " + "; ".join(failed)
+    # RTT sometimes drops the very last line ("PROJECT EXECUTION ..."), so
+    # the end of the summary block counts as the end too.
+    dut.wait_for(r"PROJECT EXECUTION (SUCCESSFUL|FAILED)|TESTSUITE SUMMARY END", timeout=300)
+    dut.collect(2)
+    failed = [line for line in dut.lines if re.search(r"FAIL - test_|SUITE FAIL|PROJECT EXECUTION FAILED", line)]
+    passed = [line for line in dut.lines if re.search(r"SUITE PASS - 100\.00%|PROJECT EXECUTION SUCCESSFUL", line)]
+    assert passed and not failed, "on-target storage tests failed: " + "; ".join(failed)
 
 
 @pytest.mark.ble

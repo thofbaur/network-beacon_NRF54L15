@@ -304,6 +304,16 @@ async def _readout(
             except asyncio.TimeoutError:
                 raise exc from None  # the link is still up: a real failure
             result.mtu = _mtu(client) or result.mtu
+        finally:
+            # The beacon disconnects as soon as "finished" is sent. The
+            # disconnect callback, or an ack write Windows aborts because of
+            # it, can end the loop while notifications (often "finished")
+            # still wait in the queue; read them on every path.
+            if disconnect_after_batches is None:
+                while not queue.empty():
+                    data = queue.get_nowait()
+                    result.notifications.append(data)
+                    _decode_into(result, data)
     result.duration_s = time.monotonic() - start
     return result
 
