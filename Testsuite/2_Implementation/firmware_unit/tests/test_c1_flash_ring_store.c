@@ -739,6 +739,52 @@ MT_TEST(c1_power_cut_at_every_write_contacts)
 	power_cut_sweep(&contact_cfg, 100);
 }
 
+MT_TEST(c1_full_contact_blocks_survive_reboot)
+{
+	/* Upper bound of the metadata check: pending_entries equal to
+	 * pending_blocks x block capacity (flush_batch = 0) is valid.
+	 */
+	struct flash_ring_store *s = boot(&contact_cfg);
+
+	MT_ASSERT_EQ(0, append_range(s, 0, 804));
+	MT_ASSERT_EQ(0, append_range(s, 804, 804));
+	MT_ASSERT_EQ(0, append_range(s, 1608, 804));
+	s = reboot(&contact_cfg);
+	MT_ASSERT_EQ(0, flash_ring_store_init(s));
+	MT_ASSERT_EQ(2412, count_of(s));
+	MT_ASSERT_EQ(0, fake_nvs_clear_count());
+}
+
+MT_TEST(c1_invalid_metadata_is_rebuilt_from_blocks)
+{
+	/* Metadata that fails the plausibility check is rebuilt from the
+	 * block headers; the stored entries are not deleted.
+	 */
+	struct flash_ring_store *s = boot(&contact_cfg);
+	struct flash_ring_store_meta meta;
+	uint32_t idx[64];
+	size_t n;
+
+	MT_ASSERT_EQ(0, append_range(s, 0, 10));
+	MT_ASSERT_EQ(0, append_range(s, 10, 20));
+	MT_ASSERT_EQ((ssize_t)sizeof(meta),
+		     fake_nvs_get_raw(contact_cfg.offset, FLASH_RING_STORE_META_ID,
+				      &meta, sizeof(meta)));
+	meta.pending_entries = 999999;
+	fake_nvs_put_raw(contact_cfg.offset, FLASH_RING_STORE_META_ID, &meta,
+			 sizeof(meta));
+
+	s = reboot(&contact_cfg);
+	MT_ASSERT_EQ(0, flash_ring_store_init(s));
+	MT_ASSERT_EQ(0, fake_nvs_clear_count());
+	MT_ASSERT_EQ(30, count_of(s));
+	MT_ASSERT_EQ(0, drain(s, idx, 64, &n));
+	MT_ASSERT_EQ(30, n);
+	for (size_t i = 0; i < n; i++) {
+		MT_ASSERT_EQ(i, idx[i]);
+	}
+}
+
 MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c1_production_contact_geometry),
 	MT_CASE(c1_init_empty_partition_has_no_entries),
@@ -755,6 +801,8 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c1_long_run_wraps_block_ids_and_stays_fifo),
 	MT_CASE(c1_fixed_batch_entries_survive_reboot),
 	MT_CASE(c1_contacts_survive_reboot),
+	MT_CASE(c1_full_contact_blocks_survive_reboot),
+	MT_CASE(c1_invalid_metadata_is_rebuilt_from_blocks),
 	MT_CASE(c1_partial_drop_survives_reboot_after_sync),
 	MT_CASE(c1_partial_drop_without_sync_is_resent_after_reboot),
 	MT_CASE(c1_full_block_drop_is_durable_without_sync),

@@ -22,6 +22,7 @@ int network_sync_contact_storage(void);
 void network_development_validation_append_contact(uint8_t id,
 						   uint32_t uptime_s,
 						   uint8_t rssi);
+bool network_development_validation_flush_due(void);
 #endif
 int network_get_contact_count(uint32_t *count);
 

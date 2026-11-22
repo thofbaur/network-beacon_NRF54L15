@@ -148,6 +148,10 @@ def build(image: Image, pristine: bool = False) -> Path:
     # Run from the app folder: west computes a relative source path, which
     # fails on Windows when the repository and the SDK are on different drives.
     result = subprocess.run(cmd, cwd=image.app, env=_env(), capture_output=True, text=True)
+    if result.returncode != 0 and not pristine and "is for application" in result.stdout + result.stderr:
+        # The build folder belongs to another source folder (e.g. an earlier
+        # G10 worktree): build it from scratch.
+        return build(image, pristine=True)
     if result.returncode != 0:
         raise FirmwareError(f"build {image.name} failed:\n{' '.join(cmd)}\n{result.stdout[-4000:]}\n{result.stderr[-4000:]}")
     return hex_file(image)

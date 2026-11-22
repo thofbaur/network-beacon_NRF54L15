@@ -31,6 +31,24 @@ def full_readout(lab, **kwargs) -> ble.Readout:
     return result
 
 
+def from_dk_b(lab, contact: tuple[int, int, int]) -> bool:
+    """A real contact DK A recorded from DK B (a beacon next to it), not a
+    synthetic one."""
+    dk_b = lab.boards.dk_b
+    return (dk_b is not None and contact[0] == dk_b.beacon_id
+            and not synthetic.contact_is_synthetic(contact))
+
+
+def start_with_empty_storage(lab, image) -> None:
+    """Program `image` with erase, then drain everything. `west flash`
+    starts the beacon, and its fill can write a first block before the test
+    resets it; the drain removes it."""
+    lab.ensure_a(image, erase=True)
+    lab.reset_a(timeout=90)
+    lab.dut_a.collect(10)
+    full_readout(lab, timeout=600)
+
+
 def test_g1_advertisement_content(hil_beacon):
     advert = hil_beacon.advert_a()
     assert advert.name == "DSA"
@@ -131,7 +149,6 @@ def test_g6_idle_connection_times_out(hil_beacon):
 
 
 @pytest.mark.slow
-@finding(1)  # flushes fail after nvs_clear(): the current boot's flushed contacts are missing
 def test_g7_reset_during_flash_write(lab):
     """Reset DK A at random moments while synthetic contacts are flushed,
     then read out: every record intact, counts consistent."""
@@ -144,27 +161,35 @@ def test_g7_reset_during_flash_write(lab):
     lab.reset_a(timeout=90)
     time.sleep(10)  # let the flush of this boot finish
     result = full_readout(lab, timeout=600)
-    bad = [c for c in result.contacts if not synthetic.contact_is_synthetic(c)]
+    bad = [c for c in result.contacts
+           if not synthetic.contact_is_synthetic(c) and not from_dk_b(lab, c)]
     assert not bad, f"{len(bad)} corrupted records after resets, e.g. {bad[:3]}"
-    assert result.tcv[1] == len(result.contacts), "advertised count != delivered contacts"
+    # A DK B contact recorded during the readout is delivered but was not in
+    # the count of the TIME_CONTACTS_VOLTAGE packet.
+    own = sum(1 for c in result.contacts if not from_dk_b(lab, c))
+    assert own <= result.tcv[1] <= len(result.contacts), (
+        f"advertised count {result.tcv[1]} != delivered contacts {len(result.contacts)}")
     timers = [t for _, t, _ in result.contacts]
     assert set(range(1, synthetic.FLASH_CONTACTS + 1)) <= set(timers), "current boot's contacts incomplete"
 
 
 @pytest.mark.slow
-@finding(1)
 def test_g8_flushed_contacts_survive_reset(lab):
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_flash.conf",), suffix="_flash")
-    lab.ensure_a(image, erase=True)
+    start_with_empty_storage(lab, image)
     lab.reset_a(timeout=90)
-    time.sleep(10)
-    flushed = synthetic.flushed_contacts(synthetic.FLASH_CONTACTS)
+    lab.dut_a.collect(10)  # let the flushes finish, keep the RTT log
+    flushed = synthetic.flushed_from_log(lab.dut_a.lines)
+    assert flushed == synthetic.flushed_contacts(synthetic.FLASH_CONTACTS), (
+        f"first boot flushed {flushed} contacts, the paced fill should flush "
+        f"{synthetic.flushed_contacts(synthetic.FLASH_CONTACTS)}")
     lab.reset_a(timeout=90)  # RAM contacts are lost by design, flash ones must stay
     time.sleep(10)
     result = full_readout(lab, timeout=600)
     expected = synthetic.FLASH_CONTACTS + flushed
-    assert len(result.contacts) == expected, (
-        f"{len(result.contacts)} contacts after reset, expected {expected} "
+    own = [c for c in result.contacts if not from_dk_b(lab, c)]
+    assert len(own) == expected, (
+        f"{len(own)} contacts after reset, expected {expected} "
         f"({flushed} flushed before the reset + {synthetic.FLASH_CONTACTS} of this boot)"
     )
 
@@ -181,7 +206,6 @@ def test_g9_readout_duration_and_packet_size(hil_beacon):
 
 
 @pytest.mark.slow
-@finding(1)
 def test_g10_firmware_update_keeps_data(lab, tmp_path):
     tag = latest_release_tag()
     if tag is None:
@@ -194,8 +218,11 @@ def test_g10_firmware_update_keeps_data(lab, tmp_path):
                               firmware.CONFIGS / "hil.conf", firmware.CONFIGS / "hil_flash.conf"))
         lab.ensure_a(old, erase=True)
         lab.reset_a(timeout=90)
-        time.sleep(10)
-        flushed = synthetic.flushed_contacts(synthetic.FLASH_CONTACTS)
+        lab.dut_a.collect(10)  # let the flushes finish, keep the RTT log
+        # From the log: a release without the paced fill (1.0.0) flushes
+        # only once, after the whole fill (804 contacts).
+        flushed = synthetic.flushed_from_log(lab.dut_a.lines)
+        assert flushed > 0, f"{tag} wrote nothing to flash before the update"
         new = firmware.beacon_hil(suffix="_after_update")
         lab.ensure_a(new)  # no erase: storage partitions keep their content
         lab.reset_a()
@@ -210,11 +237,14 @@ def test_g10_firmware_update_keeps_data(lab, tmp_path):
 
 
 @pytest.mark.slow
-@finding(1, 2, 3)
+@finding(2, 3)
 def test_g11_storage_full(lab):
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_full.conf",), suffix="_full")
     lab.ensure_a(image, erase=True)
-    for _ in range(4):  # 4 x 65535 contacts > 216156 capacity
+    # Per boot the paced fill of 65535 leaves 53 blocks (42612 contacts) in
+    # flash, RAM is lost at the reset: 5 boots = 265 blocks > 239 slots, so
+    # the oldest blocks are discarded and the flash is full.
+    for _ in range(5):
         lab.reset_a(timeout=180)
         time.sleep(60)
     advert = lab.advert_a()

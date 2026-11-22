@@ -5,6 +5,7 @@
  * param_storage.c and device.c on top of the NVS/settings fakes.
  * See 1_Specification/C_firmware_unit.md.
  */
+#include <zephyr/drivers/flash.h>
 #include <zephyr/kernel.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/sys/byteorder.h>
@@ -496,6 +497,20 @@ MT_TEST(c3_saved_parameters_loaded_when_contacts_pending_at_boot)
 	MT_ASSERT_EQ(50, contacts());
 }
 
+MT_TEST(c3_saved_parameters_loaded_when_contact_store_fails)
+{
+	/* The network settings do not depend on the contact store. */
+	uint8_t payload[3] = { 55, 1, 65 };
+
+	put_param_record("dsa/network", payload, 3);
+	shim_flash_set_page_size(2048); /* contact store init: -ENOTSUP */
+	MT_ASSERT_EQ(-ENOTSUP, network_init());
+	shim_flash_set_page_size(4096);
+	network_evaluate_contact(1, -60, false); /* above saved threshold 55 */
+	network_evaluate_contact(2, -50, false);
+	MT_ASSERT_EQ(1, contacts());
+}
+
 MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c3_init_with_empty_storage_uses_defaults),
 	MT_CASE(c3_location_tag_uses_location_threshold),
@@ -523,4 +538,5 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c3_export_drain_lowers_data_level),
 	MT_CASE(c3_storage_full_bit_set_when_contacts_are_discarded),
 	MT_CASE(c3_contacts_in_flash_survive_boot),
-	MT_CASE(c3_saved_parameters_loaded_when_contacts_pending_at_boot))
+	MT_CASE(c3_saved_parameters_loaded_when_contacts_pending_at_boot),
+	MT_CASE(c3_saved_parameters_loaded_when_contact_store_fails))

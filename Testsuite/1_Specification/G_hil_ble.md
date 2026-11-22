@@ -8,7 +8,13 @@ adapter usable by `bleak` (Windows, macOS, Linux).
 **Setup.** DK A runs `Network_Beacon_nrf54` + `dsa_dev.conf` +
 `2_Implementation/configs/hil.conf` and is reset before each test. After every reset it holds
 500 synthetic contacts in RAM (contact *i*: id = *i* & 0xFF, timer = *i*,
-RSSI 30–99) and 10 self-reports.
+RSSI 30–99) and 10 self-reports. The fill is paced
+(`development_validation.c`, dev builds only): it waits for every due flush,
+so a fill of *n* contacts leaves exactly the blocks a slow field fill would
+(`synthetic.flushed_contacts()`). Before 2026-11-21 the fill ran ahead of the
+storage work queue (lower priority) and every boot flushed once, after the
+whole fill: 24 000 contacts per boot at most. Real contacts DK A records
+from DK B (its beacon ID, not synthetic) are ignored in G7 and G8.
 
 **Input signals from the computer (BLE central, `2_Implementation/hil/ble.py`):**
 
@@ -81,7 +87,7 @@ hides addresses).
 
 | | |
 |---|---|
-| Input | Image + `hil_flash.conf` (30000 contacts per boot → flash flushes), flashed with `--erase`; 20 J-Link resets at random intervals of 0.5–6 s (seed 7); final reset, wait for fill + 10 s; full readout (≤ 600 s) |
+| Input | Image + `hil_flash.conf` (30000 contacts per boot, paced fill → 8 flushes of 804), flashed with `--erase`; 20 J-Link resets at random intervals of 0.5–6 s (seed 7); final reset, wait for fill + 10 s; full readout (≤ 600 s) |
 | Implementation | `test_g7_reset_during_flash_write` |
 | Expected result | All records uncorrupted (id = timer & 0xFF); TCV count = delivered contacts; timers 1–30000 of the last boot complete. |
 
@@ -89,9 +95,9 @@ hides addresses).
 
 | | |
 |---|---|
-| Input | `hil_flash` image with `--erase`; boot, wait 10 s (6432 contacts flushed); reset; boot, wait 10 s; full readout |
+| Input | `hil_flash` image with `--erase`, boot and full readout (drains the block the boot after `west flash` may write); reset, collect the RTT log 10 s (flushed contacts counted from the `Flushed` lines, must be 6432); reset; boot, wait 10 s; full readout |
 | Implementation | `test_g8_flushed_contacts_survive_reset` |
-| Expected result | 30000 + 6432 contacts. **Expected to fail today – finding 1.** |
+| Expected result | 30000 + 6432 contacts (finding 1). |
 
 ### G9 – Readout duration and packet size
 
@@ -105,17 +111,17 @@ hides addresses).
 
 | | |
 |---|---|
-| Input | `git worktree` of the newest `v*` tag; old beacon built with its `dsa_dev.conf` + `hil.conf` + `hil_flash.conf`, flashed with `--erase`; boot, wait 10 s; current hil image flashed **without** erase; reset; scan; full readout |
+| Input | `git worktree` of the newest `v*` tag; old beacon built with its `dsa_dev.conf` + `hil.conf` + `hil_flash.conf`, flashed with `--erase`; boot, collect the RTT log 10 s (flushed contacts counted from the `Flushed` lines; 1.0.0 has no paced fill and flushes 804); current hil image flashed **without** erase; reset; scan; full readout |
 | Implementation | `test_g10_firmware_update_keeps_data` |
-| Expected result | No storage fault bits; ≥ 6432 + 500 contacts delivered. |
+| Expected result | No storage fault bits; ≥ flushed + 500 contacts delivered (finding 1). |
 
 ### G11 – Storage full (slow)
 
 | | |
 |---|---|
-| Input | Image + `hil_full.conf` (65535 contacts per boot) with `--erase`; 4 × (reset, wait 60 s) without readout; scan; full readout (≤ 1800 s) |
+| Input | Image + `hil_full.conf` (65535 contacts per boot, paced fill → 53 blocks per boot) with `--erase`; 5 × (reset, wait 60 s; 265 blocks > 239 slots) without readout; scan; full readout (≤ 1800 s) |
 | Implementation | `test_g11_storage_full` |
-| Expected result | Radio status bit 2 (storage full) set; data level 7; all records uncorrupted. **Expected to fail today – findings 1, 2, 3.** |
+| Expected result | Radio status bit 2 (storage full) set; data level 7; all records uncorrupted. **Expected to fail today – findings 2, 3.** |
 
 ### G12 – Open readout (documented risk)
 

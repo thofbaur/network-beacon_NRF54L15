@@ -65,13 +65,15 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c1_full_store_discards_oldest_block_on_append` | SMALL: 5 blocks of 4 | Count 12; entries 8–19 remain. |
 | `c1_long_run_wraps_block_ids_and_stays_fifo` | SMALL: 200 rounds appending 1–4 entries, drain every 3rd round | Always FIFO; ≤ 4 records on flash. |
 | `c1_fixed_batch_entries_survive_reboot` | BATCH: append 2 × 64, reboot | Count 128, entries 0–127. |
-| `c1_contacts_survive_reboot` | CONTACT: append 10 + 20, reboot | Init 0, count 30. **Fails today – finding 1.** |
+| `c1_contacts_survive_reboot` | CONTACT: append 10 + 20, reboot | Init 0, count 30 (finding 1). |
+| `c1_full_contact_blocks_survive_reboot` | CONTACT: append 3 × 804, reboot | Init 0, count 2412, no `nvs_clear()` (bound `pending_blocks × 804` is valid). |
+| `c1_invalid_metadata_is_rebuilt_from_blocks` | CONTACT: append 10 + 20, metadata `pending_entries` set to 999999, reboot | Init 0, no `nvs_clear()`, count 30, entries 0–29 in order. |
 | `c1_partial_drop_survives_reboot_after_sync` | BATCH: 2 × 64, drop 10, sync, reboot | Count 118, first entry 10. |
 | `c1_partial_drop_without_sync_is_resent_after_reboot` | BATCH: 64, drop 10 (no sync), reboot | Count 64, first entry 0. |
 | `c1_full_block_drop_is_durable_without_sync` | BATCH: 2 × 64, drop 64, reboot | Count 64. |
 | `c1_lost_metadata_is_rebuilt_from_blocks` | BATCH: 3 × 64, delete record id 1 (metadata), reboot | Count 192, first entry 0. |
 | `c1_block_written_before_power_cut_is_recovered` | BATCH: 64; then `cut_power_after(1)` and append 64 (block written, metadata write lost); power on, reboot | Append returns error; after reboot count 128. |
-| `c1_incompatible_format_is_cleared_and_store_usable_in_same_boot` | BATCH with version − 1: append 64; reboot with the current version | Init 0, count 0, new append works. **Fails today – finding 1.** |
+| `c1_incompatible_format_is_cleared_and_store_usable_in_same_boot` | BATCH with version − 1: append 64; reboot with the current version | Init 0, count 0, new append works (finding 1). |
 | `c1_unmountable_partition_is_erased_once_and_mounted` | BATCH partition marked corrupt | One erase, init 0, count 0. |
 | `c1_init_failure_sets_and_recovery_clears_init_fault` | Page size 2048, then 4096 | `-ENOTSUP` + init fault + storage error bit; then cleared. |
 | `c1_flash_device_not_ready_fails_init` | `shim_flash_device.ready = false` | `-ENODEV`. |
@@ -80,7 +82,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c1_delete_error_is_cleanup_only` | SMALL: 4 entries; delete error `-EIO`; drop 4 | Drop 0, retired, delete fault set, count 0. |
 | `c1_network_storage_wrapper_validates_byte_lengths` | `network_storage_append_block` with 0, 7, 10 bytes; drop 4 then 7 bytes | `-EINVAL`, `-EINVAL`, 0; count 2, then 1. |
 | `c1_power_cut_at_every_write_fixed_batch` | BATCH script: append, append, drop 10, sync, drop 54, append, drop 20, append, append, sync, drop 44 — repeated with the power cut after 0, 1, 2 … N writes, then power on + reboot | Init 0; count = drainable entries; entries uncorrupted and consecutive; first ≤ dropped; last ≥ last successfully appended. |
-| `c1_power_cut_at_every_write_contacts` | Same script on CONTACT with 100-entry blocks | Same. **Fails today – finding 1.** |
+| `c1_power_cut_at_every_write_contacts` | Same script on CONTACT with 100-entry blocks | Same (finding 1). |
 
 ---
 
@@ -151,8 +153,9 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c3_capacity_allows_data_level_7` | Block count × 804 + ring 24000 | 216156 > 210000. |
 | `c3_export_drain_lowers_data_level` | Fill 6000; export all | Level 3, then 0. |
 | `c3_storage_full_bit_set_when_contacts_are_discarded` | Fill capacity + 2 × 804 contacts | Count < filled; storage-full bit set. **Fails today – finding 3.** |
-| `c3_contacts_in_flash_survive_boot` | 50 contacts planted in `contact_storage`; `network_init()` | Count 50. **Fails today – finding 1.** |
-| `c3_saved_parameters_loaded_when_contacts_pending_at_boot` | Record `{55, 1, 65}` + 50 planted contacts; `network_init()`; contact −60 | Init 0; −60 rejected (count 50). **Fails today – finding 1.** |
+| `c3_contacts_in_flash_survive_boot` | 50 contacts planted in `contact_storage`; `network_init()` | Count 50 (finding 1). |
+| `c3_saved_parameters_loaded_when_contacts_pending_at_boot` | Record `{55, 1, 65}` + 50 planted contacts; `network_init()`; contact −60 | Init 0; −60 rejected (count 50) (finding 1). |
+| `c3_saved_parameters_loaded_when_contact_store_fails` | Record `{55, 1, 65}`; flash page size 2048 (contact store init fails); `network_init()`; page size 4096; contacts −60, −50 | Init `-ENOTSUP`; −60 rejected, −50 recorded (count 1). |
 
 ---
 

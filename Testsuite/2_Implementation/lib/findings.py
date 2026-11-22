@@ -13,7 +13,6 @@ import pytest
 
 # Finding number -> title in 3_Results/Findings.md (and Release 2.0 ID)
 OPEN_FINDINGS = {
-    1: "Stored contacts are wiped on every reboot (B1)",
     2: "Data levels 5-7 are never advertised (B4)",
     3: "The storage-full bit is never set (B2)",
     4: "Manual eco mode stops scanning for good (B3)",
@@ -25,11 +24,6 @@ OPEN_FINDINGS = {
 
 # C test cases (pytest id "<target>::<case>" of test_c) failing because of a finding
 C_CASES = {
-    "c1_flash_ring_store::c1_contacts_survive_reboot": 1,
-    "c1_flash_ring_store::c1_incompatible_format_is_cleared_and_store_usable_in_same_boot": 1,
-    "c1_flash_ring_store::c1_power_cut_at_every_write_contacts": 1,
-    "c3_network::c3_contacts_in_flash_survive_boot": 1,
-    "c3_network::c3_saved_parameters_loaded_when_contacts_pending_at_boot": 1,
     "c3_network::c3_data_level_5_reported_above_100000_contacts": 2,
     "c3_network::c3_storage_full_bit_set_when_contacts_are_discarded": 3,
     "c4_self_report_eco_log::c4_self_report_storage_full_is_signalled": 3,

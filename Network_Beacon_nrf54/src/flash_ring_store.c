@@ -67,8 +67,23 @@ static int reset_storage(struct flash_ring_store *store)
 		return err;
 	}
 
+	/* nvs_clear() leaves the file system unmounted (fs->ready = false). */
+	err = nvs_mount(&store->fs);
+	if (err) {
+		return err;
+	}
+
 	reset_meta(store);
 	return save_meta(store);
+}
+
+/* Upper bound of entries per block: the fixed batch size, or the block
+ * capacity for domains that write variable-size blocks (flush_batch == 0).
+ */
+static uint16_t entries_per_block_max(const struct flash_ring_store *store)
+{
+	return store->cfg->flush_batch != 0 ? store->cfg->flush_batch
+					     : store->cfg->block_entry_capacity;
 }
 
 static bool block_record_valid(const struct flash_ring_store *store,
@@ -275,14 +290,17 @@ int flash_ring_store_init(struct flash_ring_store *store)
 	} else if (store->meta.pending_blocks > store->cfg->block_count ||
 		   store->meta.pending_entries >
 			   ((uint32_t)store->meta.pending_blocks *
-			    store->cfg->flush_batch) ||
+			    entries_per_block_max(store)) ||
 		   store->meta.oldest_offset >= store->cfg->block_entry_capacity ||
 		   (store->meta.pending_blocks == 0 &&
 		    (store->meta.pending_entries != 0 ||
 		     store->meta.oldest_offset != 0))) {
-		printk("Invalid %s NVM metadata; clearing stored entries\n",
+		/* The blocks carry their own headers; metadata is derived from
+		 * them. Rebuild it instead of deleting the stored entries.
+		 */
+		printk("Invalid %s NVM metadata; rebuilding it from the stored blocks\n",
 		       store->cfg->domain_name);
-		err = reset_storage(store);
+		err = recover_meta_from_blocks(store);
 	}
 
 	if (!err) {

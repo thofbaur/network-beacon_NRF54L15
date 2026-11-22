@@ -27,9 +27,9 @@ advertisement and readout data.
 | ztest case | Input | Expected result |
 |---|---|---|
 | `test_f1_fixed_batch_entries_survive_reboot` | Eco-log store: 2 blocks × 16 entries; re-init | Count 32. |
-| `test_f1_contacts_survive_reboot` | Contact store (`flush_batch = 0`): 10 + 20 entries; re-init | Init 0, count 30. **Expected to fail today – finding 1.** |
+| `test_f1_contacts_survive_reboot` | Contact store (`flush_batch = 0`): 10 + 20 entries; re-init | Init 0, count 30. (finding 1). |
 | `test_f1_nvs_clear_leaves_fs_unmounted` | Mount, write id 1, `nvs_clear()`, write, remount, read | Write after clear `-EACCES`; read after remount `-ENOENT`. |
-| `test_f1_format_change_clears_and_store_usable` | 16 entries with version − 1; re-init with current version; append 16 | Init 0, count 0, append works. **Expected to fail today – finding 1.** |
+| `test_f1_format_change_clears_and_store_usable` | 16 entries with version − 1; re-init with current version; append 16 | Init 0, count 0, append works. (finding 1). |
 | `test_f1_full_store_discards_oldest_block` | Eco-log store: block_count + 2 blocks | Count = block_count × 16. |
 | `test_f1_full_production_contact_capacity` | 239 blocks × 804 contacts, then 1 more | Count 192156; then 191353. |
 

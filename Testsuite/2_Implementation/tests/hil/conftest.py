@@ -25,7 +25,7 @@ class Lab:
     def __init__(self, boards: Boards):
         self.boards = boards
         self.current: dict[int, str] = {}  # image name per board, this session
-        self._app: dict[int, Path] = {}  # application folder per board, this session
+        self._app: dict[int, str] = {}  # application (folder name) per board, this session
         self._dut_a: Dut | None = None
 
     # ---- programming ----------------------------------------------------
@@ -35,16 +35,17 @@ class Lab:
         application changes: data another app (e.g. the Nordic LBS sample of
         H7) left in flash otherwise corrupts the beacon's storage - seen as
         0 contacts after the synthetic fill. Same-app updates keep the flash
-        (G10 relies on that)."""
+        (G10 relies on that). The app is compared by folder name, so the
+        release worktree of G10 counts as the same app."""
         if self.current.get(serial) == image.name and not erase:
             return
-        erase = erase or self._app.get(serial) != image.app
+        erase = erase or self._app.get(serial) != image.app.name
         if serial == self.boards.dk_a.jlink_serial:
             self._close_a()
         firmware.build(image)
         firmware.flash(image, serial, erase=erase)
         self.current[serial] = image.name
-        self._app[serial] = image.app
+        self._app[serial] = image.app.name
         time.sleep(3.0)
 
     def ensure_a(self, image: firmware.Image, erase: bool = False) -> None:

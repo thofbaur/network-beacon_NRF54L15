@@ -63,9 +63,37 @@ with DK B as Commander, time.
 | | |
 |---|---|
 | Input | Tag with several thousand contacts already flushed to flash; remove the battery during operation; reinsert; readout |
-| Requirements | Tag, Base |
+| Requirements | Tag, a DK whose Debug out connects to the tag (J-Link and RTT), Base or the PC's Bluetooth adapter (`hil/ble.py`) |
 | Automated | 👤 → ✅ |
-| Expected result | All contacts that were in flash before the cut are delivered. **Expected to fail today – finding 1.** |
+| Expected result | All contacts that were in flash before the cut are delivered, in order, ahead of the new boot's contacts (finding 1). |
+
+Real contacts reach the flush threshold (23 700 in RAM) only after hours,
+so the test uses the G8 image built for the tag:
+
+1. Note the chip ID (FICR `0x00FFC304`, two words) of each DK, attach the
+   tag to one DK's Debug out and insert the battery. The probe whose chip ID
+   changed is the one with the tag; that DK's own chip is cut off from its
+   probe while the tag is attached.
+2. Build for `nrf54l15tag/nrf54l15/cpuapp/ns` with
+   `dsa_dev.conf;configs/hil.conf;configs/hil_flash.conf` (30 000 synthetic
+   contacts per boot, RTT console) and flash it with `--erase`.
+3. Record RTT for about 2.5 min: the fill ends with
+   `Filled network contact buffer with 30000 synthetic entries` and 8 ×
+   `Flushed 804 contact(s)` (6 432 contacts). Real contacts of nearby
+   beacons can flush further blocks while the tag runs on; count the blocks
+   in flash before the cut as `before`.
+4. Unplug the Debug out cable (the probe must not power the tag), remove the
+   battery for at least 10 s, reinsert it, plug the cable back in.
+5. Record RTT of the new boot: no `Invalid … NVM metadata` line and no
+   clear; again 8 flushes.
+6. Read the tag out. Expected: `before` contacts with timers 1 … `before`
+   first and in order, then timers 1 … 30 000 of the new boot, then real
+   contacts of nearby beacons; no other non-synthetic records. With the
+   bug (1.0.0) only the new boot's contacts come back.
+7. Flash the release build with `--erase` before the tag is used again.
+
+Done 2026-11-22 on tag 153: 7 236 contacts in flash before the cut, all
+delivered (`3_Results/2026-11-22_I6_tag153_c84fa9d-dirty`).
 
 ### I7 – RSSI calibration in real rooms
 

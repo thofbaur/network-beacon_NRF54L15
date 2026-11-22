@@ -8,6 +8,7 @@ every boot (Network_Beacon_nrf54/src/development_validation.c):
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 
 HIL_CONTACTS = 500
@@ -42,13 +43,26 @@ def check_complete(contacts: list[tuple[int, int, int]], n: int) -> list[str]:
 
 
 def flushed_contacts(n: int) -> int:
-    """Contacts a boot with n synthetic contacts leaves in flash."""
+    """Contacts a boot with n synthetic contacts leaves in flash. Exact
+    because the fill waits for every due flush (paced fill); without the
+    pacing the whole fill ran before the first flush."""
     flushed = 0
     ram = n
     while ram >= FLUSH_THRESHOLD:
         flushed += BLOCK_CONTACTS
         ram -= BLOCK_CONTACTS
     return flushed
+
+
+def flushed_from_log(lines: list[str]) -> int:
+    """Contacts a boot wrote to flash, from its RTT log (network.c:
+    "Flushed <n> contact(s) from RAM to flash, ...")."""
+    total = 0
+    for line in lines:
+        m = re.search(r"Flushed (\d+) contact\(s\) from RAM to flash", line)
+        if m:
+            total += int(m.group(1))
+    return total
 
 
 def data_level(count: int) -> int:

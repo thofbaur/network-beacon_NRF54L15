@@ -105,22 +105,33 @@ static void reset_parameters(void)
 int network_init(void)
 {
 	int err;
+	int storage_err;
 	uint32_t contact_total;
 
 	reset_parameters();
 	storage_work_queue_init();
 
-	err = network_storage_init();
-	if (err) {
-		printk("Failed to initialize network contact NVM storage (err %d)\n", err);
-		return err;
-	}
-
+	/* The settings do not depend on the contact store: load them first. */
 	err = network_params_load();
 	if (err == -ENOENT) {
 		printk("No stored network parameters, using defaults\n");
 	} else if (err) {
 		printk("Failed to load network parameters (err %d), using defaults\n", err);
+	}
+
+	storage_err = network_storage_init();
+	if (storage_err) {
+		printk("Failed to initialize network contact NVM storage (err %d)\n",
+		       storage_err);
+		/* Contacts in RAM only, until a later access mounts the store. */
+		k_mutex_lock(&contact_lock, K_FOREVER);
+		contact_total = contact_count;
+		k_mutex_unlock(&contact_lock);
+		device_set_network_status_bits(
+			DATA_LEVEL_MASK,
+			contact_status_from_count(
+				(uint16_t)MIN(contact_total, UINT16_MAX)));
+		return storage_err;
 	}
 
 	err = network_get_contact_count(&contact_total);
@@ -544,6 +555,20 @@ void network_development_validation_append_contact(uint8_t id,
 
 	network_schedule_tag_update_once(
 		K_MSEC(CONFIG_DSA_NETWORK_STATUS_UPDATE_DELAY_MS));
+}
+
+/* True while the RAM ring is at or above the flush threshold, i.e. a flush
+ * to flash is due or running.
+ */
+bool network_development_validation_flush_due(void)
+{
+	bool due;
+
+	k_mutex_lock(&contact_lock, K_FOREVER);
+	due = !contact_nvm_full &&
+	      contact_count >= CONFIG_DSA_NETWORK_FLUSH_THRESHOLD;
+	k_mutex_unlock(&contact_lock);
+	return due;
 }
 #endif
 
