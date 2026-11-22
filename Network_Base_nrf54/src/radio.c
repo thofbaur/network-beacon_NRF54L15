@@ -29,7 +29,7 @@ LOG_MODULE_DECLARE(network_base);
 
 /* Build-time allow-list of beacon names. Leave empty to accept any name. */
 static const char * const dsa_allowed_adv_names[] = {
-	//"DSA",
+	"DSA",
 	"DSL",
 };
 
