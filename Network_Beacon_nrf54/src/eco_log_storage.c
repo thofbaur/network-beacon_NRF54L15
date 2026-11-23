@@ -39,6 +39,7 @@ static const struct flash_ring_store_config eco_log_cfg = {
 	.storage_fault_write = STORAGE_FAULT_ECO_LOG_WRITE,
 	.storage_fault_meta = STORAGE_FAULT_ECO_LOG_META,
 	.storage_fault_delete = STORAGE_FAULT_ECO_LOG_DELETE,
+	.storage_full_bit = STORAGE_FULL_ECO_LOG,
 	.domain_name = "eco log",
 };
 

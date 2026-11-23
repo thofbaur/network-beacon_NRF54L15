@@ -39,6 +39,7 @@ static const struct flash_ring_store_config self_report_cfg = {
 	.storage_fault_write = STORAGE_FAULT_SELF_REPORT_WRITE,
 	.storage_fault_meta = STORAGE_FAULT_SELF_REPORT_META,
 	.storage_fault_delete = STORAGE_FAULT_SELF_REPORT_DELETE,
+	.storage_full_bit = STORAGE_FULL_SELF_REPORT,
 	.domain_name = "self-report",
 };
 

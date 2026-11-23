@@ -45,7 +45,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | | |
 |---|---|
 | What is tested | The flash FIFO under contacts, self-reports and eco sessions. |
-| Configurations | CONTACT = production contact store (entries 5 B, 804 per block, 239 blocks, `flush_batch = 0`, partition `contact_storage`); BATCH = production self-report store (3 B, 64 per block, 4 blocks, `flush_batch = 64`); SMALL = 3 blocks × 4 entries of 5 B |
+| Configurations | CONTACT = production contact store (entries 5 B, 804 per block, 239 blocks, `flush_batch = 0`, partition `contact_storage`); BATCH = production self-report store (3 B, 64 per block, 4 blocks, `flush_batch = 64`); SMALL = 3 blocks × 4 entries of 5 B, storage-full bit `STORAGE_FULL_ECO_LOG` |
 | Entry pattern | Entry *i* = bytes derived from *i* (bytes 0–2 carry *i* XOR a fixed pattern), so every entry is self-checking for corruption and order |
 | Implementation | `2_Implementation/firmware_unit/tests/test_c1_flash_ring_store.c` |
 
@@ -63,6 +63,8 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c1_full_block_drop_retires_and_deletes_block_record` | SMALL: append 4, drop 4 | Retired; record 0x100 deleted; count 0. |
 | `c1_fifo_order_across_blocks` | SMALL: append 4 + 3 + 2 entries, drain | Entries 0–8 in order. |
 | `c1_full_store_discards_oldest_block_on_append` | SMALL: 5 blocks of 4 | Count 12; entries 8–19 remain. |
+| `c1_discard_sets_storage_full_until_store_is_drained` | SMALL (storage-full bit `STORAGE_FULL_ECO_LOG`): 3 blocks of 4; 1 more block; drop 4; drain | Bit clear at capacity; set (and radio status bit 2) after the discard; still set after the partial drop; clear after the drain. |
+| `c1_store_at_capacity_reports_storage_full_after_reboot` | SMALL: 2 blocks, reboot, init; 1 more block, reboot, bit cleared, init | Bit clear below capacity; set at init with the store at capacity. |
 | `c1_long_run_wraps_block_ids_and_stays_fifo` | SMALL: 200 rounds appending 1–4 entries, drain every 3rd round | Always FIFO; ≤ 4 records on flash. |
 | `c1_fixed_batch_entries_survive_reboot` | BATCH: append 2 × 64, reboot | Count 128, entries 0–127. |
 | `c1_contacts_survive_reboot` | CONTACT: append 10 + 20, reboot | Init 0, count 30 (finding 1). |
@@ -91,7 +93,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | | |
 |---|---|
 | What is tested | RAM ring with threshold flush and flash-then-RAM export, against an in-test flash fake. |
-| Configuration | Ring 8 entries × 3 B, flush threshold 6, batch 4, retry 5000 ms, storage-full bit `STORAGE_FULL_SELF_REPORT` |
+| Configuration | Ring 8 entries × 3 B, flush threshold 6, batch 4, retry 5000 ms |
 | Input signals | `ram_log_ring_push(value)` (3-byte big-endian value), export begin/commit/abort with a buffer, `shim_run_ready_work()`, `shim_advance_ms()`, fake-flash errors (`append_err_once`, `init_err`, `peek_err`), fake-flash capacity, fake-flash content (`flash_count`) |
 | Implementation | `2_Implementation/firmware_unit/tests/test_c2_ram_log_ring.c` |
 
@@ -105,7 +107,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c2_flush_moves_one_batch_to_flash_at_threshold` | Push 0…4, run work; push 5, run work | No flash write below 6; then one write of values 0…3; count 6. |
 | `c2_export_drains_flash_before_ram` | Push 0…5, run work; export, commit; export | First 0…3 (flash); then 4, 5 (RAM); count 0. |
 | `c2_flush_error_retries_after_retry_delay` | Flash append fails once (`-EIO`); push 0…5; run work; advance 4999 ms; advance 1 ms | 1 attempt, nothing in flash; still 1; 2nd attempt succeeds with 4 entries. |
-| `c2_enospc_marks_storage_full_and_keeps_ram` | Flash capacity 0; push 0…5; run work; push 50; advance 50 s; capacity back, 1 entry in flash, export + commit (block retired) | Full bit set, RAM kept, no further attempts; full bit cleared after the export. |
+| `c2_storage_full_is_left_to_the_flash_store` | Flash capacity 0 (append `-ENOSPC`); push 0…5; run work; advance 5 s; bit set by hand, capacity back, 1 entry in flash, export + commit (block retired) | RAM kept, bit not set, retried after 5 s; bit still set after the export (owned by `flash_ring_store`, B2). |
 | `c2_count_sums_flash_and_ram_and_saturates` | 2 in RAM; flash count 10; flash count 70000 | 12; 65535. |
 | `c2_second_export_begin_is_busy` | Push 1; export; export | `-EBUSY`. |
 | `c2_commit_without_export_is_rejected` | Commit only | `-EINVAL`. |
@@ -152,7 +154,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c3_data_level_5_reported_above_100000_contacts` | Fill 100001; advance 301 ms | Level 5. **Fails today – finding 2.** |
 | `c3_capacity_allows_data_level_7` | Block count × 804 + ring 24000 | 216156 > 210000. |
 | `c3_export_drain_lowers_data_level` | Fill 6000; export all | Level 3, then 0. |
-| `c3_storage_full_bit_set_when_contacts_are_discarded` | Fill capacity + 2 × 804 contacts | Count < filled; storage-full bit set. **Fails today – finding 3.** |
+| `c3_storage_full_bit_set_when_contacts_are_discarded` | Fill capacity + 2 × 804 contacts; export and commit one batch; export all | Count < filled; storage-full bit set, still set after the first batch, clear after the complete export (finding 3). |
 | `c3_contacts_in_flash_survive_boot` | 50 contacts planted in `contact_storage`; `network_init()` | Count 50 (finding 1). |
 | `c3_saved_parameters_loaded_when_contacts_pending_at_boot` | Record `{55, 1, 65}` + 50 planted contacts; `network_init()`; contact −60 | Init 0; −60 rejected (count 50) (finding 1). |
 | `c3_saved_parameters_loaded_when_contact_store_fails` | Record `{55, 1, 65}`; flash page size 2048 (contact store init fails); `network_init()`; page size 4096; contacts −60, −50 | Init `-ENOTSUP`; −60 rejected, −50 recorded (count 1). |
@@ -177,7 +179,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c4_self_report_time_is_low_24_bits` | Append t = 0x01000010 | Stored 0x10. |
 | `c4_self_reports_flush_to_flash_and_export_in_order` | Append t = 0…299 (work run after each); export all | 300 reports, values 0…299 in order; count 0. |
 | `c4_report_during_full_export_is_not_signalled` | Append 256; export; press 3040 ms | No LED signal. |
-| `c4_self_report_storage_full_is_signalled` | Append 712 (work run after each) | Storage-full bit set. **Fails today – finding 3.** |
+| `c4_self_report_storage_full_is_signalled` | Append 712 (work run after each) | Storage-full bit set (finding 3). |
 | `c4_self_report_storage_init_failure_is_reported` | Flash page info `-EIO`; `self_report_init()` | `-EIO`; init fault. |
 | `c4_button_gpio_failure_keeps_storage_usable` | GPIO configure error on pin 20; init; append 5 | Init 0; 1 report. |
 | `c4_eco_session_records_enter_and_leave_uptime` | Enter at 100 s; leave at 160.5 s | 1 entry (100, 160). |
@@ -185,6 +187,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c4_second_enter_restarts_session` | Enter 10 s; enter 20 s; leave 30 s; leave | 1 entry, enter 20. |
 | `c4_eco_times_are_low_24_bits` | Enter 0x01000001 s; leave 0x01000002 s | (1, 2). |
 | `c4_eco_sessions_flush_and_export_in_order` | 100 sessions (2i, 2i+1) s; export all | 100 entries in order. |
+| `c4_eco_log_storage_full_until_complete_export` | Capacity (flash blocks × batch + ring) + 2 batches of sessions (work run after each); export one batch; export all | Count < sessions; storage-full bit set, still set after the first batch, clear after the complete export. |
 
 ---
 

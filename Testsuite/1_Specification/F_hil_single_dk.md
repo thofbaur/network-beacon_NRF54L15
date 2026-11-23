@@ -31,7 +31,7 @@ advertisement and readout data.
 | `test_f1_nvs_clear_leaves_fs_unmounted` | Mount, write id 1, `nvs_clear()`, write, remount, read | Write after clear `-EACCES`; read after remount `-ENOENT`. |
 | `test_f1_format_change_clears_and_store_usable` | 16 entries with version − 1; re-init with current version; append 16 | Init 0, count 0, append works. (finding 1). |
 | `test_f1_full_store_discards_oldest_block` | Eco-log store: block_count + 2 blocks | Count = block_count × 16. |
-| `test_f1_full_production_contact_capacity` | 239 blocks × 804 contacts, then 1 more | Count 192156; then 191353. |
+| `test_f1_full_production_contact_capacity` | 239 blocks × 804 contacts, then 1 more | Count 192156, storage-full not reported; then 191353, storage-full reported (B2). |
 
 ---
 

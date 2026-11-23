@@ -13,6 +13,7 @@
 #include "eco_log.h"
 #include "fake_nvs.h"
 #include "fake_peers.h"
+#include "flash_ring_store.h"
 #include "minitest.h"
 #include "self_report.h"
 
@@ -293,6 +294,45 @@ MT_TEST(c4_eco_sessions_flush_and_export_in_order)
 	MT_ASSERT_EQ(100, next);
 }
 
+MT_TEST(c4_eco_log_storage_full_until_complete_export)
+{
+	const uint32_t capacity =
+		FLASH_RING_STORE_BLOCK_COUNT(CONFIG_DSA_ECO_LOG_FLASH_SIZE_BYTES) *
+			CONFIG_DSA_ECO_LOG_FLUSH_BATCH +
+		CONFIG_DSA_ECO_LOG_RING_COUNT;
+	const uint32_t sessions = capacity + 2 * CONFIG_DSA_ECO_LOG_FLUSH_BATCH;
+	uint8_t buf[240];
+	uint16_t written;
+
+	MT_ASSERT_EQ(0, eco_log_init());
+	for (uint32_t i = 0; i < sessions; i++) {
+		shim_set_uptime_ms((int64_t)(2 * i) * 1000);
+		eco_log_enter();
+		shim_set_uptime_ms((int64_t)(2 * i + 1) * 1000);
+		eco_log_leave();
+		shim_run_ready_work();
+	}
+	MT_ASSERT_MSG(eco_entries() < sessions, "expected eco sessions to be discarded");
+	MT_ASSERT_MSG(device_get_radio_status() & STORAGE_STATUS_STORAGE_FULL,
+		      "eco sessions were discarded but the storage-full bit is not set");
+	MT_ASSERT_EQ(0, eco_log_export_begin(buf, sizeof(buf), &written));
+	MT_ASSERT(written > 0);
+	MT_ASSERT_EQ(0, eco_log_export_commit());
+	shim_run_ready_work();
+	MT_ASSERT_MSG(device_get_radio_status() & STORAGE_STATUS_STORAGE_FULL,
+		      "storage-full bit cleared by the first acknowledged batch");
+	for (;;) {
+		MT_ASSERT_EQ(0, eco_log_export_begin(buf, sizeof(buf), &written));
+		if (written == 0) {
+			break;
+		}
+		MT_ASSERT_EQ(0, eco_log_export_commit());
+		shim_run_ready_work();
+	}
+	MT_ASSERT_MSG(!(device_get_radio_status() & STORAGE_STATUS_STORAGE_FULL),
+		      "storage-full bit still set after the complete export");
+}
+
 MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c4_long_press_records_one_self_report),
 	MT_CASE(c4_short_press_records_nothing),
@@ -309,4 +349,5 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c4_leave_without_enter_records_nothing),
 	MT_CASE(c4_second_enter_restarts_session),
 	MT_CASE(c4_eco_times_are_low_24_bits),
-	MT_CASE(c4_eco_sessions_flush_and_export_in_order))
+	MT_CASE(c4_eco_sessions_flush_and_export_in_order),
+	MT_CASE(c4_eco_log_storage_full_until_complete_export))

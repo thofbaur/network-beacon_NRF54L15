@@ -303,7 +303,7 @@ def test_g10_firmware_update_keeps_data(lab, tmp_path):
 
 
 @pytest.mark.slow
-@finding(2, 3)
+@finding(2, 11)
 def test_g11_storage_full(lab, nearby):
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_full.conf",), suffix="_full")
     lab.ensure_a(image, erase=True)

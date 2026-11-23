@@ -50,7 +50,6 @@ static contact_entry data_array[CONFIG_DSA_NETWORK_RING_COUNT];
 static uint16_t idx_read = 0;
 static uint16_t idx_write = 0;
 static uint16_t contact_count = 0;
-static bool contact_nvm_full;
 enum contact_export_source {
 	CONTACT_EXPORT_NONE,
 	CONTACT_EXPORT_NVM,
@@ -368,8 +367,7 @@ static void network_schedule_flush_if_needed(void)
 	bool flush_needed;
 
 	k_mutex_lock(&contact_lock, K_FOREVER);
-	flush_needed = !contact_nvm_full &&
-		       !contact_flush_active &&
+	flush_needed = !contact_flush_active &&
 		       contact_export_source == CONTACT_EXPORT_NONE &&
 		       contact_count >=
 			       CONFIG_DSA_NETWORK_FLUSH_THRESHOLD;
@@ -419,16 +417,9 @@ static void network_flush_handler(struct k_work *work)
 
 	k_mutex_lock(&contact_lock, K_FOREVER);
 	if (err) {
-		if (err == -ENOSPC) {
-			contact_nvm_full = true;
-			device_set_storage_full(STORAGE_FULL_CONTACT, true);
-		}
 		contact_flush_active = false;
 		contact_flush_entries = 0;
 		k_mutex_unlock(&contact_lock);
-		if (err == -ENOSPC) {
-			printk("Contact NVM storage full; keeping contacts in RAM\n");
-		}
 		printk("Failed to flush contacts to NVM (err %d)\n", err);
 		return;
 	}
@@ -565,8 +556,7 @@ bool network_development_validation_flush_due(void)
 	bool due;
 
 	k_mutex_lock(&contact_lock, K_FOREVER);
-	due = !contact_nvm_full &&
-	      contact_count >= CONFIG_DSA_NETWORK_FLUSH_THRESHOLD;
+	due = contact_count >= CONFIG_DSA_NETWORK_FLUSH_THRESHOLD;
 	k_mutex_unlock(&contact_lock);
 	return due;
 }
@@ -689,10 +679,7 @@ int network_contact_export_commit(void)
 			err = -EIO;
 			break;
 		}
-		if (!err) {
-			contact_nvm_full = false;
-			device_set_storage_full(STORAGE_FULL_CONTACT, false);
-		}
+		/* STORAGE_FULL_CONTACT is owned by flash_ring_store (B2). */
 		break;
 	case CONTACT_EXPORT_RAM:
 		entries_to_drop = exported_bytes / NETWORK_CONTACT_ENTRY_SIZE;

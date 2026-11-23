@@ -106,6 +106,12 @@ struct flash_ring_store_config {
 	uint32_t storage_fault_write;
 	uint32_t storage_fault_meta;
 	uint32_t storage_fault_delete;
+	/* STORAGE_FULL_* bit (device.h), owned by the store: set when the
+	 * oldest block is discarded to make room (and at init when the
+	 * store is at capacity, so the state survives a reboot), cleared
+	 * when an export drains the store completely. 0 = not reported.
+	 */
+	uint32_t storage_full_bit;
 	/* Used only in printk() text, e.g. "eco log", "self-report". */
 	const char *domain_name;
 };

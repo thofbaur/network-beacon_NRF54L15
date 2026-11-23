@@ -461,6 +461,8 @@ MT_TEST(c3_storage_full_bit_set_when_contacts_are_discarded)
 {
 	uint32_t capacity = (uint32_t)NETWORK_STORAGE_BLOCK_COUNT *
 				    NETWORK_STORAGE_BLOCK_CONTACTS + RING;
+	uint32_t first, last;
+	bool ordered;
 
 	MT_ASSERT_EQ(0, network_init());
 	fill(0, capacity + 2 * NETWORK_STORAGE_BLOCK_CONTACTS);
@@ -470,6 +472,21 @@ MT_TEST(c3_storage_full_bit_set_when_contacts_are_discarded)
 		      "oldest contacts were discarded but the advertised "
 		      "storage-full bit is not set (flash_ring_store discards "
 		      "silently and never returns -ENOSPC)");
+	/* One acknowledged batch does not clear it, the complete export does. */
+	{
+		uint8_t buf[NUS_PAYLOAD];
+		uint16_t written = 0;
+
+		MT_ASSERT_EQ(0, network_contact_export_begin(buf, sizeof(buf), &written));
+		MT_ASSERT(written > 0);
+		MT_ASSERT_EQ(0, network_contact_export_commit());
+		shim_run_ready_work();
+	}
+	MT_ASSERT_MSG(device_get_radio_status() & STORAGE_STATUS_STORAGE_FULL,
+		      "storage-full bit cleared by the first acknowledged batch");
+	(void)export_all(&first, &last, &ordered);
+	MT_ASSERT_MSG(!(device_get_radio_status() & STORAGE_STATUS_STORAGE_FULL),
+		      "storage-full bit still set after the complete export");
 }
 
 MT_TEST(c3_contacts_in_flash_survive_boot)

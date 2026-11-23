@@ -30,6 +30,18 @@ void device_set_storage_fault(uint32_t fault, bool active)
 	}
 }
 
+/* device.h's storage-full hook (B2): record as well. */
+static uint32_t full;
+
+void device_set_storage_full(uint32_t domain, bool active)
+{
+	if (active) {
+		full |= domain;
+	} else {
+		full &= ~domain;
+	}
+}
+
 #define CONTACT_SIZE 5
 #define CONTACT_CAPACITY 804
 #define CONTACT_BLOCKS ((FIXED_PARTITION_SIZE(contact_storage) / 4096) - 2)
@@ -49,6 +61,7 @@ static const struct flash_ring_store_config contact_cfg = {
 	.storage_fault_write = BIT(5),
 	.storage_fault_meta = BIT(7),
 	.storage_fault_delete = BIT(6),
+	.storage_full_bit = BIT(0),
 	.domain_name = "contact",
 };
 
@@ -116,6 +129,7 @@ static void before(void *fixture)
 	erase(&contact_cfg);
 	erase(&batch_cfg);
 	faults = 0;
+	full = 0;
 }
 
 ZTEST(flash_ring_store_target, test_f1_fixed_batch_entries_survive_reboot)
@@ -191,8 +205,10 @@ ZTEST(flash_ring_store_target, test_f1_full_production_contact_capacity)
 		zassert_ok(append(s, b * CONTACT_CAPACITY, CONTACT_CAPACITY), "block %u", b);
 	}
 	zassert_equal(count_of(s), CONTACT_BLOCKS * CONTACT_CAPACITY);
+	zassert_equal(full, 0, "storage-full set before anything was discarded");
 	zassert_ok(append(s, 0, 1)); /* discards the oldest block */
 	zassert_equal(count_of(s), (CONTACT_BLOCKS - 1) * CONTACT_CAPACITY + 1);
+	zassert_equal(full, BIT(0), "oldest block discarded, storage-full not set");
 }
 
 ZTEST_SUITE(flash_ring_store_target, NULL, NULL, before, NULL, NULL);

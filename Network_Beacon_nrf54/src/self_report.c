@@ -61,7 +61,6 @@ static const struct ram_log_ring_config self_report_cfg = {
 	.storage_drop = self_report_storage_drop,
 	.storage_sync = self_report_storage_sync,
 	.storage_get_count = self_report_storage_get_count,
-	.storage_full_bit = STORAGE_FULL_SELF_REPORT,
 	.domain_name = "self-report",
 };
 

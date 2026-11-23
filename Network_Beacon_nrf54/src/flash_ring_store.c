@@ -26,6 +26,13 @@ static uint8_t *block_entries(struct flash_ring_store *store)
 	return store->block_cache + sizeof(struct flash_ring_store_block_header);
 }
 
+static void set_storage_full(struct flash_ring_store *store, bool full)
+{
+	if (store->cfg->storage_full_bit != 0U) {
+		device_set_storage_full(store->cfg->storage_full_bit, full);
+	}
+}
+
 static void reset_meta(struct flash_ring_store *store)
 {
 	store->meta.magic = store->cfg->magic;
@@ -309,6 +316,12 @@ int flash_ring_store_init(struct flash_ring_store *store)
 
 	if (!err) {
 		store->initialized = true;
+		/* The full state lives in RAM only; a store at capacity loses
+		 * its oldest block with the next append anyway.
+		 */
+		if (store->meta.pending_blocks >= store->cfg->block_count) {
+			set_storage_full(store, true);
+		}
 	}
 out:
 	device_set_storage_fault(store->cfg->storage_fault_init, err != 0);
@@ -354,6 +367,11 @@ static int discard_oldest_block(struct flash_ring_store *store)
 		store->meta = previous_meta;
 		return err;
 	}
+
+	/* The entries are gone from here on: report the loss (B2). */
+	printk("Discarded %u %s entries (storage full)\n",
+	       (unsigned int)discarded_entries, store->cfg->domain_name);
+	set_storage_full(store, true);
 
 	err = nvs_delete(&store->fs, block_id(store, retired_sequence));
 	if (err && err != -ENOENT) {
@@ -563,6 +581,10 @@ int flash_ring_store_drop(struct flash_ring_store *store,
 		/* Metadata is already committed; deletion is cleanup only. */
 		*block_retired = true;
 		err = 0;
+		if (store->meta.pending_blocks == 0) {
+			/* Complete export: the loss has been reported. */
+			set_storage_full(store, false);
+		}
 	}
 out:
 	k_mutex_unlock(store->lock);

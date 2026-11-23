@@ -75,6 +75,7 @@ static const struct flash_ring_store_config small_cfg = {
 	.block_count = SMALL_BLOCKS,
 	.flush_batch = 0,
 	FAULTS(ECO_LOG),
+	.storage_full_bit = STORAGE_FULL_ECO_LOG,
 	.domain_name = "small",
 };
 
@@ -194,6 +195,12 @@ static void setup(void)
 	shim_flash_set_erase_error(0);
 	shim_flash_device.ready = true;
 	device_set_storage_fault(0xFFFFFFFFU, false);
+	device_set_storage_full(0xFFFFFFFFU, false);
+}
+
+static bool small_full(void)
+{
+	return (device_get_storage_full() & STORAGE_FULL_ECO_LOG) != 0;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -349,6 +356,48 @@ MT_TEST(c1_full_store_discards_oldest_block_on_append)
 	MT_ASSERT_EQ(12, n);
 	MT_ASSERT_EQ(8, idx[0]); /* blocks 0 and 1 were discarded */
 	MT_ASSERT_EQ(19, idx[11]);
+}
+
+MT_TEST(c1_discard_sets_storage_full_until_store_is_drained)
+{
+	struct flash_ring_store *s = boot(&small_cfg);
+	uint32_t idx[32];
+	size_t n;
+	bool retired;
+
+	for (uint32_t b = 0; b < SMALL_BLOCKS; b++) {
+		MT_ASSERT_EQ(0, append_range(s, b * 4, 4));
+	}
+	MT_ASSERT_MSG(!small_full(), "store at capacity but nothing discarded yet");
+	MT_ASSERT_EQ(0, append_range(s, 12, 4));
+	MT_ASSERT_MSG(small_full(), "oldest block discarded, storage-full not set");
+	MT_ASSERT(device_get_radio_status() & STORAGE_STATUS_STORAGE_FULL);
+	/* A partial export (one block) keeps the loss visible. */
+	MT_ASSERT_EQ(0, flash_ring_store_drop(s, 4, &retired));
+	MT_ASSERT(retired);
+	MT_ASSERT_MSG(small_full(), "cleared after a partial export");
+	/* The complete export clears it. */
+	MT_ASSERT_EQ(0, drain(s, idx, 32, &n));
+	MT_ASSERT_EQ(8, n);
+	MT_ASSERT_MSG(!small_full(), "store drained, storage-full still set");
+	MT_ASSERT(!(device_get_radio_status() & STORAGE_STATUS_STORAGE_FULL));
+}
+
+MT_TEST(c1_store_at_capacity_reports_storage_full_after_reboot)
+{
+	struct flash_ring_store *s = boot(&small_cfg);
+
+	for (uint32_t b = 0; b < SMALL_BLOCKS - 1; b++) {
+		MT_ASSERT_EQ(0, append_range(s, b * 4, 4));
+	}
+	s = reboot(&small_cfg);
+	MT_ASSERT_EQ(0, flash_ring_store_init(s));
+	MT_ASSERT_MSG(!small_full(), "store below capacity reported full at boot");
+	MT_ASSERT_EQ(0, append_range(s, 8, 4));
+	s = reboot(&small_cfg);
+	device_set_storage_full(0xFFFFFFFFU, false);
+	MT_ASSERT_EQ(0, flash_ring_store_init(s));
+	MT_ASSERT_MSG(small_full(), "store at capacity not reported full at boot");
 }
 
 MT_TEST(c1_long_run_wraps_block_ids_and_stays_fifo)
@@ -798,6 +847,8 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c1_full_block_drop_retires_and_deletes_block_record),
 	MT_CASE(c1_fifo_order_across_blocks),
 	MT_CASE(c1_full_store_discards_oldest_block_on_append),
+	MT_CASE(c1_discard_sets_storage_full_until_store_is_drained),
+	MT_CASE(c1_store_at_capacity_reports_storage_full_after_reboot),
 	MT_CASE(c1_long_run_wraps_block_ids_and_stays_fifo),
 	MT_CASE(c1_fixed_batch_entries_survive_reboot),
 	MT_CASE(c1_contacts_survive_reboot),

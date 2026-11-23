@@ -111,7 +111,6 @@ static const struct ram_log_ring_config cfg = {
 	.storage_drop = fs_drop,
 	.storage_sync = fs_sync,
 	.storage_get_count = fs_count,
-	.storage_full_bit = STORAGE_FULL_SELF_REPORT,
 	.domain_name = "test",
 };
 
@@ -289,29 +288,32 @@ MT_TEST(c2_flush_error_retries_after_retry_delay)
 	MT_ASSERT_EQ(BATCH, flash_count);
 }
 
-MT_TEST(c2_enospc_marks_storage_full_and_keeps_ram)
+MT_TEST(c2_storage_full_is_left_to_the_flash_store)
 {
 	uint8_t buf[64];
 	uint16_t written;
 
+	/* -ENOSPC is an ordinary append error: RAM kept, retried later, and
+	 * the ring does not touch the storage-full bit (flash_ring_store
+	 * owns it, B2).
+	 */
 	flash_capacity = 0;
 	for (uint32_t i = 0; i < THRESHOLD; i++) {
 		push(i);
 	}
 	shim_run_ready_work();
-	MT_ASSERT(device_get_storage_full() & STORAGE_FULL_SELF_REPORT);
-	MT_ASSERT(device_get_radio_status() & STORAGE_STATUS_STORAGE_FULL);
-	MT_ASSERT_EQ(THRESHOLD, total());
-	/* While full, no further flush attempts are scheduled. */
-	push(50);
-	shim_advance_ms(10 * RETRY_MS);
 	MT_ASSERT_EQ(1, appends);
-	/* A flash export that retires a block clears the full state. */
+	MT_ASSERT_EQ(THRESHOLD, total());
+	MT_ASSERT(!(device_get_storage_full() & STORAGE_FULL_SELF_REPORT));
+	shim_advance_ms(RETRY_MS);
+	MT_ASSERT_EQ(2, appends);
+	/* A flash export that retires a block does not clear it either. */
+	device_set_storage_full(STORAGE_FULL_SELF_REPORT, true);
 	flash_capacity = 4096;
 	flash_count = 1;
 	MT_ASSERT_EQ(0, ram_log_ring_export_begin(&ring, buf, sizeof(buf), &written));
 	MT_ASSERT_EQ(0, ram_log_ring_export_commit(&ring));
-	MT_ASSERT(!(device_get_storage_full() & STORAGE_FULL_SELF_REPORT));
+	MT_ASSERT(device_get_storage_full() & STORAGE_FULL_SELF_REPORT);
 }
 
 MT_TEST(c2_count_sums_flash_and_ram_and_saturates)
@@ -430,7 +432,7 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c2_flush_moves_one_batch_to_flash_at_threshold),
 	MT_CASE(c2_export_drains_flash_before_ram),
 	MT_CASE(c2_flush_error_retries_after_retry_delay),
-	MT_CASE(c2_enospc_marks_storage_full_and_keeps_ram),
+	MT_CASE(c2_storage_full_is_left_to_the_flash_store),
 	MT_CASE(c2_count_sums_flash_and_ram_and_saturates),
 	MT_CASE(c2_second_export_begin_is_busy),
 	MT_CASE(c2_commit_without_export_is_rejected),

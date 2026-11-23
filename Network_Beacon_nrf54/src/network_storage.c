@@ -47,6 +47,7 @@ static const struct flash_ring_store_config network_cfg = {
 	.storage_fault_write = STORAGE_FAULT_CONTACT_WRITE,
 	.storage_fault_meta = STORAGE_FAULT_CONTACT_META,
 	.storage_fault_delete = STORAGE_FAULT_CONTACT_DELETE,
+	.storage_full_bit = STORAGE_FULL_CONTACT,
 	.domain_name = "contact",
 };
 

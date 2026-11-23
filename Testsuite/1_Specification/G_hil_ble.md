@@ -133,7 +133,7 @@ hides addresses).
 |---|---|
 | Input | Image + `hil_full.conf` (65535 contacts per boot, paced fill → 53 blocks per boot) with `--erase`; 5 × (reset, wait 60 s; 265 blocks > 239 slots) without readout; scan; full readout (≤ 1800 s) |
 | Implementation | `test_g11_storage_full` |
-| Expected result | Radio status bit 2 (storage full) set; data level 7; all records uncorrupted. **Expected to fail today – findings 2, 3.** |
+| Expected result | Radio status bit 2 (storage full) set; data level 7; all records uncorrupted. **Expected to fail today – findings 2, 11**: the data level (B4), and the store does not reach the discard because the flushes slow down near full (B18, 2026-11-23); the storage-full bit itself is set on a discard since the B2 fix (F1). |
 
 ### G12 – Open readout (documented risk)
 

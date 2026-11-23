@@ -10,7 +10,7 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 |---|---|---|---|---|---|
 | 1 | High | Stored contacts are wiped on every reboot (details below) | C1 `contacts_survive_reboot`, `incompatible_format_is_cleared_and_store_usable_in_same_boot`, `power_cut_at_every_write_contacts`; C3 `contacts_in_flash_survive_boot`, `saved_parameters_loaded_when_contacts_pending_at_boot`; hardware: F1, G7, G8, G10, G11, I6 | 2026-10-02 | Fixed (commit "Fix B1: contact flash survives a reboot", 2026-11-22; host, F1/G7/G8/G10 on DK A, I6 on tag 153) |
 | 2 | Medium | Data levels 5–7 are never advertised | C3 `data_level_5_reported_above_100000_contacts`; G11 | 2026-10-02 | Open |
-| 3 | Medium | The storage-full bit is never set | C3 `storage_full_bit_set_when_contacts_are_discarded`, C4 `self_report_storage_full_is_signalled`; G11 | 2026-10-02 | Open |
+| 3 | Medium | The storage-full bit is never set | C3 `storage_full_bit_set_when_contacts_are_discarded`, C4 `self_report_storage_full_is_signalled`; G11 | 2026-10-02 | Fixed (commit "Fix B2: storage-full bit set when flash data is discarded", 2026-11-23; host, F1 on DK A; G11 cannot reach the discard yet, finding 11) |
 | 4 | High | Manual eco mode stops scanning for good (details below) | C9 `manual_eco_mode_keeps_periodic_scan_bursts`, `manual_eco_mode_can_be_left_by_command`, `saved_eco_mode_scans_in_bursts_after_boot`, `eco_led_and_status_bit_same_for_both_triggers`, `motion_override_ends_inside_manual_eco_keeps_bursts`, `eco_burst_start_failure_sets_scan_error`; C10 `led_command_during_eco_does_not_restart_blinking`, `firework_stop_during_eco_keeps_status_led_off`; hardware: H11, H2 | 2026-10-02 | Fixed (commit "Fix B3: manual eco mode behaves like automatic eco", 2026-11-22; host, E1/E2, quick hardware suite and H11 on DK A, leaving by command checked once, automatic eco on tag 153; H2 waits for Q7) |
 | 5 | Low | Logger drops `DSA_NUS_FLAG_VOLTAGE` packets | B1 `voltage_package_is_decoded`, D1 `voltage_flag_decoded_by_both` | 2026-10-02 | Open |
 | 6 | Low | Logger `--exclude` / `--omit-*` options have no effect | B3 `exclude_option_omits_matching_lines` | 2026-10-02 | Open |
@@ -18,6 +18,7 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 | 8 | Low | Scan_New_Tags workflow gap and outdated HowTo | A3 `read_tags_csv_is_accepted_by_generate_ids`, `howto_matches_generate_ids_cli`; H7 works around it | 2026-10-02 | Open |
 | 9 | Low | Release build still contains printk | E3 `release_build_config` with `--release-build-dir .build/west/beacon_release` | 2026-10-02 | Open |
 | 10 | Medium | Last notification (`finished`) sometimes lost because the beacon disconnects right after it (details below) | G13 | 2026-11-22 | Open |
+| 11 | High | Contact flush slows down to tens of seconds as the flash fills (details below) | G11 | 2026-11-23 | Open |
 
 ## Details
 
@@ -93,6 +94,13 @@ end to end.
 discards the oldest block. Data loss is invisible in the field. Fix
 direction: report "full" when the oldest block is discarded (and clear it on
 export), or decide that discarding is not "full" and document it.
+
+**Fixed 2026-11-23 (B2).** `flash_ring_store` owns the bit
+(`storage_full_bit` in its config): set when the oldest block is discarded
+and at init when the store is at capacity, cleared when an export drains the
+store completely. The dead `-ENOSPC` paths in `network.c` and
+`ram_log_ring.c`, which also cleared the bit on the first exported batch,
+are removed. C3, C4 pass; C1, C4 have new cases.
 
 ### 4 – Manual eco mode stops scanning for good
 
@@ -202,3 +210,38 @@ timeout (about 1 s), before the beacon disconnects itself. G9 and G12 no
 longer require `finished`; G13 (slow, 100 readouts) is marked with this
 finding.
 
+### 11 – Contact flush slows down to tens of seconds as the flash fills
+
+Found while checking the B2 fix with G11 (2026-11-23, DK A, NCS v3.4.2,
+`hil_full.conf`, flash erased, 5 boots, the time of
+`network_storage_append_block()` per flush measured with a temporary log):
+
+| Boot | Blocks in flash after the boot | Flush time median / max |
+|---|---|---|
+| 1 | 53 | 76 / 92 ms |
+| 2 | 106 | 76 / 92 ms |
+| 3 | 159 | 673 / 697 ms |
+| 4 | 212 | 1.9 / 4.4 s |
+| 5 | 238 (of 239) | 6.7 / 39.7 s |
+
+The synthetic fill gives up pacing after 2 s per flush, so boot 5 stored
+only 26 blocks, the store never reached 239 blocks and nothing was
+discarded: G11 cannot show the storage-full bit (radio status 0x20).
+
+Suspected cause: every append writes a block record (4032 B + ATE) and then
+the metadata record. With the RRAM write block of 16 B a block record fills
+a 4 KiB NVS sector except 16 B, so the metadata goes into the next sector
+and the next block into the one after: two sectors per append. With 239
+blocks in 241 sectors almost every sector holds a valid block, and NVS
+garbage collection copies valid blocks from sector to sector until it finds
+a stale one; the closer to full, the more copies per write. The lookup cache
+(`CONFIG_NVS_LOOKUP_CACHE`) is off as well.
+
+Effect in the field: from about two thirds full every flush blocks the
+storage work queue for seconds, near full for tens of seconds, with RRAM
+writes the whole time (energy); contacts arriving while the RAM ring is full
+and a flush runs are dropped. Fix direction: no metadata write per append
+(the blocks carry their own headers, `recover_uncommitted_blocks()` already
+rebuilds the count), or a block size that leaves room for the metadata in
+the same sector, and slack sectors for the garbage collection; check
+`CONFIG_NVS_LOOKUP_CACHE`. G11 is marked with this finding.

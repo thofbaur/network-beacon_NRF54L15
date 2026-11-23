@@ -40,7 +40,6 @@ static const struct ram_log_ring_config eco_log_cfg = {
 	.storage_drop = eco_log_storage_drop,
 	.storage_sync = eco_log_storage_sync,
 	.storage_get_count = eco_log_storage_get_count,
-	.storage_full_bit = STORAGE_FULL_ECO_LOG,
 	.domain_name = "eco log",
 };
 

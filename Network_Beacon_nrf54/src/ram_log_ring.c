@@ -20,7 +20,7 @@ static void schedule_flush_if_needed(struct ram_log_ring *ring)
 
 	k_mutex_lock(ring->lock, K_FOREVER);
 	needed = ring->count >= ring->cfg->flush_threshold &&
-		 !ring->nvm_full && !ring->flush_active && !ring->export_active;
+		 !ring->flush_active && !ring->export_active;
 	k_mutex_unlock(ring->lock);
 
 	if (needed) {
@@ -68,10 +68,6 @@ static void flush_handler(struct k_work *work)
 		printk("%s RAM changed during reserved flash flush\n",
 		       cfg->domain_name);
 		err = -EIO;
-	} else if (err == -ENOSPC) {
-		ring->nvm_full = true;
-		device_set_storage_full(cfg->storage_full_bit, true);
-		printk("%s NVM full; keeping entries in RAM\n", cfg->domain_name);
 	} else {
 		printk("Failed to flush %s to NVM (err %d)\n", cfg->domain_name, err);
 		schedule_again = true;
@@ -243,10 +239,6 @@ int ram_log_ring_export_commit(struct ram_log_ring *ring)
 		if (!ring->export_active || ring->export_source != source ||
 		    ring->export_entries != exported_entries) {
 			err = -EIO;
-		}
-		if (!err && block_retired) {
-			ring->nvm_full = false;
-			device_set_storage_full(cfg->storage_full_bit, false);
 		}
 	} else if (source == RAM_LOG_RING_EXPORT_RAM &&
 		   exported_entries <= ring->count) {

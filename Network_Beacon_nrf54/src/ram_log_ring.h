@@ -32,10 +32,6 @@ struct ram_log_ring_config {
 	int (*storage_drop)(uint16_t entry_count, bool *block_retired);
 	int (*storage_sync)(void);
 	int (*storage_get_count)(uint32_t *count);
-	/* Passed straight to device_set_storage_full() (STORAGE_FULL_* in
-	 * device.h) whenever the ring's nvm_full state changes.
-	 */
-	uint32_t storage_full_bit;
 	/* Used only in printk() text, e.g. "eco log", "self-report". */
 	const char *domain_name;
 };
@@ -61,7 +57,6 @@ struct ram_log_ring {
 	uint16_t flush_read_index;
 	bool export_active;
 	bool flush_active;
-	bool nvm_full;
 	enum ram_log_ring_export_source export_source;
 	struct k_work_delayable flush_work;
 };
