@@ -1,7 +1,7 @@
 /*
  * NVS API shim backed by an in-RAM fake (fakes/fake_nvs.c). The fake
  * reproduces the Zephyr NVS behaviour the firmware relies on - checked
- * against zephyr/subsys/fs/nvs/nvs.c of NCS v3.3.0:
+ * against zephyr/subsys/kvss/nvs/nvs.c of NCS v3.4.2 (same as v3.3.0 for these points):
  *   - nvs_read() copies MIN(len, stored) bytes and returns the STORED length,
  *     -ENOENT when the id was never written or was deleted.
  *   - nvs_write() returns len, or 0 when identical data is already stored;

@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include <zephyr/device.h>
-#include <zephyr/fs/nvs.h>
+#include <zephyr/kvss/nvs.h>
 #include <zephyr/kernel.h>
 
 /*

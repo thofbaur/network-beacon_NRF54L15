@@ -4,8 +4,12 @@
 # SPDX-License-Identifier: LicenseRef-Nordic-5-Clause
 #
 
+# NCS v3.4 no longer enables the (deprecated) Partition Manager by default.
+# Keep it for the non-secure build so the flash layout stays that of NCS v3.3;
+# moving to devicetree partitions is a separate Release 2.0 item.
 config PARTITION_MANAGER
-	default n if !BOARD_IS_NON_SECURE
+	default y if BOARD_IS_NON_SECURE
+	default n
 
 config NRF_DEFAULT_IPC_RADIO
 	default y

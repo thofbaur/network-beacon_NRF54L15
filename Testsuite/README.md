@@ -33,7 +33,7 @@ when installed).
 | `pytest` | A, B, C, D, E3 (static) | Python only |
 | `pytest --record` | same, stored in `3_Results/<date>_<git hash>/` | – |
 | `pytest --coverage` | same, plus coverage report (firmware C + Python) | C: gcc + gcov or clang + llvm-cov (see below) |
-| `pytest --run-builds 2_Implementation/tests/build` | E1, E2 (west build matrix) | nRF Connect SDK v3.3.0 (pinned in `hil/firmware.py`, found automatically) |
+| `pytest --run-builds 2_Implementation/tests/build` | E1, E2 (west build matrix) | nRF Connect SDK v3.4.2 (pinned in `hil/firmware.py`, found automatically) |
 | `pytest 2_Implementation/tests/build --release-build-dir <dir>` | E3 on a real release build | a release build directory |
 | `pytest --hil 2_Implementation/tests/hil/test_f_dk_a.py` | F | DK A, `0_Environment/boards.toml` |
 | `pytest --hil 2_Implementation/tests/hil/test_g_ble.py` | G | DK A + Bluetooth adapter |
@@ -70,7 +70,7 @@ clean checkout. Build output is regenerated in `.build/` (git-ignored).
 | C Firmware on the PC | C1 flash store, C2 RAM ring, C3 network, C4 self-report/eco, C5 param storage, C6 device, C7 Base parser, C8 motion, C9 radio, C10 LED, C11 battery | any OS + C compiler | ✅ | every commit |
 | D Contracts | D1 Base vs logger, D2 encoder round trip, D3 Control encoding | any OS | ✅ | every commit |
 | E Builds | E1 beacon, E2 other apps, E3 release guard | nRF Connect SDK | ✅ | every PR |
-| F DK A | F1 storage on target, F2 boot smoke, F3 drift, F4 watchdog | DK A | ⚙️ | before release |
+| F DK A | F1 storage on target, F2 boot smoke, F3 drift (RTT, ms resolution; no tag on Debug out), F4 watchdog | DK A | ⚙️ | before release |
 | G DK A + Bluetooth | G1–G12 advertisement, readout, interruptions, resets, update, full storage, open readout | DK A + adapter | ⚙️ | before release |
 | H DK A + DK B | H1–H11 commands, eco, contacts, Base chain, scanner, concurrency, several beacons, detection rate | 2 DKs | ⚙️ | before release |
 | I Tag | I1–I10 | tags + lab | 👤 / 👤→✅ | before deployment |
@@ -81,7 +81,7 @@ Default run: **1271 passed, 47 skipped, 9 xfailed**. The skips are hardware
 tests and missing prerequisites. The xfails are the open findings 2, 3 and
 5–8 in the code under test (finding 10 only marks the slow G13) – see `3_Results/Findings.md` (findings 1 and 4
 fixed). The build matrix (E1/E2,
-9 images) passed against NCS v3.3.0 and the F1 on-board app builds.
+9 images) passed against NCS v3.4.2 (2026-11-23) and the F1 on-board app builds.
 
 ## Known defects and regressions
 
@@ -146,7 +146,7 @@ firmware sources together with:
 - `fakes/` – an in-RAM NVS that survives simulated reboots and can cut power at any write, a settings store, and recording stand-ins for neighbouring modules.
 - a generated `test_config.h` – from the real `Kconfig`, `dsa.conf`, `dsa_runtime.conf` and `pm_static.yml`, so the production configuration and the firmware's own `BUILD_ASSERT`s are exercised.
 
-The fakes follow the Zephyr NVS/settings semantics of NCS v3.3.0
+The fakes follow the Zephyr NVS/settings semantics of NCS v3.4.2 (unchanged from v3.3.0)
 (`nvs_clear()` unmounts, reads return the stored length, …); F1 checks the
 same behaviour on the real chip.
 

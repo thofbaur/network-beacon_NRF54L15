@@ -16,7 +16,7 @@ runs in its own process (fresh module state).
 **Fidelity notes.** Time and work items advance only when a test says so
 (deterministic). Mutexes are no-ops, so races are not reproducible here
 (→ H8). The NVS fake reproduces the Zephyr NVS behaviour the firmware relies
-on, checked against `zephyr/subsys/fs/nvs/nvs.c` (NCS v3.3.0) and on
+on, checked against `zephyr/subsys/kvss/nvs/nvs.c` (NCS v3.4.2; same behaviour as `subsys/fs/nvs/nvs.c` of v3.3.0) and on
 hardware by F1: reads return the stored length, identical writes return 0,
 `nvs_clear()` leaves the file system unmounted, writes are atomic.
 

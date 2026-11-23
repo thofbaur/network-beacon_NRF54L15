@@ -2,13 +2,19 @@
 
 E1/E2 run west builds and are opt-in (`pytest --run-builds 2_Implementation/tests/build`).
 Builds use the SDK version the firmware is developed with, pinned in
-`hil/firmware.py` (`NCS_VERSION = "v3.3.0"`): SDK `<root>/v3.3.0/zephyr`
-and the toolchain registered for v3.3.0 in `<root>/toolchains/toolchains.json`,
+`hil/firmware.py` (`NCS_VERSION = "v3.4.2"`): SDK `<root>/v3.4.2/zephyr`
+and the toolchain registered for v3.4.2 in `<root>/toolchains/toolchains.json`,
 `<root>` being `C:/ncs`, `~/ncs` or `/opt/nordic/ncs`. If that version is not
 installed, or `ZEPHYR_BASE` points to another version, the tests skip with
 the reason. Overrides: `DSA_NCS_VERSION`, `DSA_NCS_ROOT`,
 `DSA_NCS_TOOLCHAIN`, `ZEPHYR_BASE`. Build directories:
-`Testsuite/.build/west/<image>`. E3's static part always runs.
+`<drive>:/dsa_west/<image>` on Windows (TF-M of NCS v3.4 rejects build paths
+over 90 characters, which the repository path exceeds), otherwise
+`Testsuite/.build/west/<image>`; override `DSA_WEST_BUILD_ROOT`. A build
+folder configured with another SDK is rebuilt from scratch.
+The apps enable the Partition Manager explicitly (`sysbuild.conf`, Base:
+`Kconfig.sysbuild`): NCS v3.4 no longer does by default, and the flash
+layout must stay that of `pm_static.yml` (Release 2.0, S18). E3's static part always runs.
 
 **Inputs of a build case:** application directory, board target, extra
 configuration files (`EXTRA_CONF_FILE`) and extra Kconfig/CMake
@@ -20,7 +26,7 @@ definitions, passed to `west build -b <board> -d <dir> --sysbuild <app> -- …`.
 
 | | |
 |---|---|
-| Requirements | nRF Connect SDK v3.3.0 toolchain, west |
+| Requirements | nRF Connect SDK v3.4.2 toolchain, west |
 | Automated | ✅ per pull request (`--run-builds`) |
 | Implementation | `2_Implementation/tests/build/test_e1_e2_build_matrix.py::test_e1_beacon_builds` |
 

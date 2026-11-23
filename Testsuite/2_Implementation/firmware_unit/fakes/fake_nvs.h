@@ -6,7 +6,7 @@
 #ifndef FAKE_NVS_H
 #define FAKE_NVS_H
 
-#include <zephyr/fs/nvs.h>
+#include <zephyr/kvss/nvs.h>
 
 /* Erase every partition and clear all fault injection. */
 void fake_nvs_reset_all(void);

@@ -149,6 +149,26 @@ def collect_adverts(beacon_id: int, seconds: float) -> list[Advert]:
     return asyncio.run(_collect_adverts(beacon_id, seconds))
 
 
+async def _nearby_beacon_ids(seconds: float, names) -> set[int]:
+    from bleak import BleakScanner
+
+    ids: set[int] = set()
+
+    def callback(device, adv):
+        mfg = manufacturer_bytes(adv)
+        if mfg and len(mfg) >= 3 and adv.local_name in names:
+            ids.add(mfg[0])
+
+    async with BleakScanner(callback, **_bluez()):
+        await asyncio.sleep(seconds)
+    return ids
+
+
+def nearby_beacon_ids(seconds: float = 6.0, names=("DSA", "DST", "DSL")) -> set[int]:
+    """IDs of all beacons / tags advertising in range during `seconds`."""
+    return asyncio.run(_nearby_beacon_ids(seconds, names))
+
+
 # Ack policy: called per batch (flag, count, index of this flag's batch);
 # returns the ack bytes to send, or None to withhold the ack.
 AckPolicy = Callable[[int, int, int], bytes | None]

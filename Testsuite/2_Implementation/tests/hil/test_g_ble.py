@@ -40,12 +40,54 @@ def full_readout(lab, **kwargs) -> ble.Readout:
     return result
 
 
-def from_dk_b(lab, contact: tuple[int, int, int]) -> bool:
-    """A real contact DK A recorded from DK B (a beacon next to it), not a
-    synthetic one."""
-    dk_b = lab.boards.dk_b
-    return (dk_b is not None and contact[0] == dk_b.beacon_id
-            and not synthetic.contact_is_synthetic(contact))
+class NearbyBeacons:
+    """Beacons other than DK A in radio range: DK B, tags lying on the bench.
+    DK A records them as real contacts next to its synthetic ones, and the
+    exact counts of G2-G5 and G12 would fail (seen with tag 153 switched on,
+    2026-11-22 and 2026-11-23). A record counts as such a real contact only if
+    it is not synthetic and its ID was seen advertising; an unknown ID
+    triggers one rescan, so a tag switched on during the run is recognised
+    as well. Everything else still counts as corruption, and the synthetic
+    contacts must still arrive complete."""
+
+    MAX_REAL = 10  # more real contacts in one readout point to corruption
+
+    def __init__(self, lab):
+        self.lab = lab
+        self.ids: set[int] = set()
+        if lab.boards.dk_b is not None:
+            self.ids.add(lab.boards.dk_b.beacon_id)
+
+    def is_real(self, contact: tuple[int, int, int]) -> bool:
+        return not synthetic.contact_is_synthetic(contact) and contact[0] in self.ids
+
+    def split(self, contacts: list[tuple[int, int, int]]) -> tuple[list, list]:
+        """(own, real): DK A's own records and the real nearby contacts."""
+        unknown = {c[0] for c in contacts
+                   if not synthetic.contact_is_synthetic(c) and c[0] not in self.ids}
+        if unknown:
+            self.ids |= ble.nearby_beacon_ids() - {self.lab.boards.dk_a.beacon_id}
+        real = [c for c in contacts if self.is_real(c)]
+        own = [c for c in contacts if not self.is_real(c)]
+        assert len(real) <= self.MAX_REAL, f"{len(real)} records from nearby beacons, e.g. {real[:3]}"
+        if real:
+            print(f"left out {len(real)} real contact(s) from nearby beacons "
+                  f"{sorted({c[0] for c in real})}: {real[:3]}")
+        return own, real
+
+    def own(self, contacts: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
+        return self.split(contacts)[0]
+
+    def present(self) -> set[int]:
+        """IDs other than DK A advertising right now (one 6 s scan)."""
+        seen = ble.nearby_beacon_ids() - {self.lab.boards.dk_a.beacon_id}
+        self.ids |= seen
+        return seen
+
+
+@pytest.fixture(scope="module")
+def nearby(lab) -> NearbyBeacons:
+    return NearbyBeacons(lab)
 
 
 def start_with_empty_storage(lab, image) -> None:
@@ -70,11 +112,13 @@ def test_g1_advertisement_content(hil_beacon):
     assert not advert.radio_status & 0x1F, f"fault bits set: 0x{advert.radio_status:02x}"
 
 
-def test_g2_full_readout_of_synthetic_data(hil_beacon):
+def test_g2_full_readout_of_synthetic_data(hil_beacon, nearby):
     result = full_readout(hil_beacon)
     assert result.finished, "no 'finished' control packet"
-    assert result.tcv[1] == N, "contact count in TIME_CONTACTS_VOLTAGE"
-    problems = synthetic.check_complete(result.contacts, N)
+    own, real = nearby.split(result.contacts)
+    # A real contact recorded during the readout is delivered but not counted.
+    assert N <= result.tcv[1] <= N + len(real), "contact count in TIME_CONTACTS_VOLTAGE"
+    problems = synthetic.check_complete(own, N)
     assert not problems, "; ".join(problems)
     assert len(result.self_reports) == synthetic.HIL_SELF_REPORTS
     assert all(0 <= t <= 0xFFFFFF for t in result.self_reports)
@@ -82,18 +126,24 @@ def test_g2_full_readout_of_synthetic_data(hil_beacon):
     assert not result.undecodable, f"undecodable notifications: {result.undecodable[:3]}"
 
 
-def test_g3_readout_drains_the_store(hil_beacon):
+def test_g3_readout_drains_the_store(hil_beacon, nearby):
     first = full_readout(hil_beacon)
-    assert len(first.contacts) == N
+    assert len(nearby.own(first.contacts)) == N
     time.sleep(2)
     second = full_readout(hil_beacon)
-    assert second.tcv[1] == 0
-    assert second.contacts == [] and second.self_reports == []
+    own, real = nearby.split(second.contacts)
+    assert second.tcv[1] <= len(real)
+    assert own == [] and second.self_reports == []
     time.sleep(1)
-    assert hil_beacon.advert_a().network_status & 0x0F == 0, "data level not back to 0 after drain"
+    level = hil_beacon.advert_a().network_status & 0x0F
+    if level and nearby.present():
+        # A beacon in range was recorded again right after the drain.
+        assert level <= synthetic.data_level(NearbyBeacons.MAX_REAL), f"data level {level} after drain"
+    else:
+        assert level == 0, "data level not back to 0 after drain"
 
 
-def test_g4_unacknowledged_batch_is_resent(hil_beacon):
+def test_g4_unacknowledged_batch_is_resent(hil_beacon, nearby):
     def withhold_first_data_ack(flag, count, index):
         if flag == frames.FLAG_DATA and index == 0:
             return None
@@ -102,32 +152,33 @@ def test_g4_unacknowledged_batch_is_resent(hil_beacon):
     first = full_readout(hil_beacon, ack_policy=withhold_first_data_ack)
     assert len(first.contacts) <= 48, "beacon must stop contact export after a missing ack"
     second = full_readout(hil_beacon)
-    problems = synthetic.check_complete(second.contacts, N)
+    problems = synthetic.check_complete(nearby.own(second.contacts), N)
     assert not problems, "after a missing ack: " + "; ".join(problems)
 
 
-def test_g4_disconnect_mid_transfer_loses_nothing(hil_beacon):
+def test_g4_disconnect_mid_transfer_loses_nothing(hil_beacon, nearby):
     first = full_readout(hil_beacon, disconnect_after_batches=3)
     time.sleep(6)  # NUS idle timeout
     second = full_readout(hil_beacon)
-    timers = {t for _, t, _ in first.contacts} | {t for _, t, _ in second.contacts}
+    first_own, second_own = nearby.own(first.contacts), nearby.own(second.contacts)
+    timers = {t for _, t, _ in first_own} | {t for _, t, _ in second_own}
     assert timers == set(range(1, N + 1)), "contacts lost after an interrupted transfer"
-    resent = {t for _, t, _ in first.contacts} & {t for _, t, _ in second.contacts}
+    resent = {t for _, t, _ in first_own} & {t for _, t, _ in second_own}
     assert len(resent) <= 48, "only the unacknowledged batch may be sent twice"
 
 
-def test_g5_start_before_notifications_is_ignored(hil_beacon):
+def test_g5_start_before_notifications_is_ignored(hil_beacon, nearby):
     result = ble.readout(hil_beacon.advert_a(), enable_notify_first=False, send_start=False, timeout=8)
     assert result.notifications == [], "transfer started before notifications were enabled"
     second = full_readout(hil_beacon)
-    assert len(second.contacts) == N
+    assert len(nearby.own(second.contacts)) == N
 
 
-def test_g5_second_start_command_is_ignored(hil_beacon):
+def test_g5_second_start_command_is_ignored(hil_beacon, nearby):
     result = full_readout(hil_beacon, extra_writes=[b"st"])
     tcv_packets = [n for n in result.notifications if n[0] == frames.FLAG_TIME_CONTACTS_VOLTAGE]
     assert len(tcv_packets) == 1, "two transfers started"
-    assert not synthetic.check_complete(result.contacts, N)
+    assert not synthetic.check_complete(nearby.own(result.contacts), N)
 
 
 @pytest.mark.parametrize(
@@ -140,7 +191,7 @@ def test_g5_second_start_command_is_ignored(hil_beacon):
     ],
     ids=["wrong-magic", "wrong-domain", "wrong-count", "too-short"],
 )
-def test_g5_wrong_ack_does_not_commit(hil_beacon, bad_ack):
+def test_g5_wrong_ack_does_not_commit(hil_beacon, nearby, bad_ack):
     def policy(flag, count, index):
         if flag == frames.FLAG_DATA and index == 0:
             return bad_ack(flag, count)
@@ -148,7 +199,7 @@ def test_g5_wrong_ack_does_not_commit(hil_beacon, bad_ack):
 
     full_readout(hil_beacon, ack_policy=policy)
     second = full_readout(hil_beacon)
-    assert not synthetic.check_complete(second.contacts, N), "a wrong ack committed the batch"
+    assert not synthetic.check_complete(nearby.own(second.contacts), N), "a wrong ack committed the batch"
 
 
 def test_g6_idle_connection_times_out(hil_beacon):
@@ -158,7 +209,7 @@ def test_g6_idle_connection_times_out(hil_beacon):
 
 
 @pytest.mark.slow
-def test_g7_reset_during_flash_write(lab):
+def test_g7_reset_during_flash_write(lab, nearby):
     """Reset DK A at random moments while synthetic contacts are flushed,
     then read out: every record intact, counts consistent."""
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_flash.conf",), suffix="_flash")
@@ -170,12 +221,12 @@ def test_g7_reset_during_flash_write(lab):
     lab.reset_a(timeout=90)
     time.sleep(10)  # let the flush of this boot finish
     result = full_readout(lab, timeout=600)
-    bad = [c for c in result.contacts
-           if not synthetic.contact_is_synthetic(c) and not from_dk_b(lab, c)]
+    own_records = nearby.own(result.contacts)
+    bad = [c for c in own_records if not synthetic.contact_is_synthetic(c)]
     assert not bad, f"{len(bad)} corrupted records after resets, e.g. {bad[:3]}"
-    # A DK B contact recorded during the readout is delivered but was not in
+    # A real contact recorded during the readout is delivered but was not in
     # the count of the TIME_CONTACTS_VOLTAGE packet.
-    own = sum(1 for c in result.contacts if not from_dk_b(lab, c))
+    own = len(own_records)
     assert own <= result.tcv[1] <= len(result.contacts), (
         f"advertised count {result.tcv[1]} != delivered contacts {len(result.contacts)}")
     timers = [t for _, t, _ in result.contacts]
@@ -183,7 +234,7 @@ def test_g7_reset_during_flash_write(lab):
 
 
 @pytest.mark.slow
-def test_g8_flushed_contacts_survive_reset(lab):
+def test_g8_flushed_contacts_survive_reset(lab, nearby):
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_flash.conf",), suffix="_flash")
     start_with_empty_storage(lab, image)
     lab.reset_a(timeout=90)
@@ -196,7 +247,7 @@ def test_g8_flushed_contacts_survive_reset(lab):
     time.sleep(10)
     result = full_readout(lab, timeout=600)
     expected = synthetic.FLASH_CONTACTS + flushed
-    own = [c for c in result.contacts if not from_dk_b(lab, c)]
+    own = nearby.own(result.contacts)
     assert len(own) == expected, (
         f"{len(own)} contacts after reset, expected {expected} "
         f"({flushed} flushed before the reset + {synthetic.FLASH_CONTACTS} of this boot)"
@@ -204,11 +255,11 @@ def test_g8_flushed_contacts_survive_reset(lab):
 
 
 @pytest.mark.ble
-def test_g9_readout_duration_and_packet_size(hil_beacon):
+def test_g9_readout_duration_and_packet_size(hil_beacon, nearby):
     result = full_readout(hil_beacon)
     # The readout is complete when all data arrived and the beacon ended the
     # link; the "finished" packet itself is sometimes lost (finding 10, G13).
-    assert len(result.contacts) == N and result.disconnected_by_peer
+    assert len(nearby.own(result.contacts)) == N and result.disconnected_by_peer
     payload_limit = (result.mtu or 247) - 3
     oversized = [len(n) for n in result.notifications if len(n) > payload_limit]
     assert not oversized, f"notifications larger than MTU-3 ({payload_limit}): {oversized[:3]}"
@@ -226,7 +277,11 @@ def test_g10_firmware_update_keeps_data(lab, tmp_path):
     try:
         old = firmware.Image(f"beacon_{tag}_flash", worktree / "Network_Beacon_nrf54", firmware.DK,
                              (worktree / "Network_Beacon_nrf54" / "dsa_dev.conf",
-                              firmware.CONFIGS / "hil.conf", firmware.CONFIGS / "hil_flash.conf"))
+                              firmware.CONFIGS / "hil.conf", firmware.CONFIGS / "hil_flash.conf"),
+                             # Built on the pinned SDK like everything else. Releases
+                             # before the move to NCS v3.4 have no sysbuild.conf, and
+                             # v3.4 no longer enables the Partition Manager by default.
+                             defines=("SB_CONFIG_PARTITION_MANAGER=y",))
         lab.ensure_a(old, erase=True)
         lab.reset_a(timeout=90)
         lab.dut_a.collect(10)  # let the flushes finish, keep the RTT log
@@ -249,7 +304,7 @@ def test_g10_firmware_update_keeps_data(lab, tmp_path):
 
 @pytest.mark.slow
 @finding(2, 3)
-def test_g11_storage_full(lab):
+def test_g11_storage_full(lab, nearby):
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_full.conf",), suffix="_full")
     lab.ensure_a(image, erase=True)
     # Per boot the paced fill of 65535 leaves 53 blocks (42612 contacts) in
@@ -262,16 +317,16 @@ def test_g11_storage_full(lab):
     assert advert.radio_status & 0x04, "storage-full bit (2) not set although contacts were discarded"
     assert advert.network_status & 0x0F == 7, "data level 7 expected above 210000 contacts"
     result = full_readout(lab, timeout=1800)
-    bad = [c for c in result.contacts if not synthetic.contact_is_synthetic(c)]
+    bad = [c for c in nearby.own(result.contacts) if not synthetic.contact_is_synthetic(c)]
     assert not bad
 
 
-def test_g12_unknown_central_can_read_out(hil_beacon):
+def test_g12_unknown_central_can_read_out(hil_beacon, nearby):
     """DOCUMENTED RISK: any device can connect and drain a tag. This test
     records today's behaviour; invert it when the readout-security decision
     adds a protection."""
     result = full_readout(hil_beacon)
-    assert len(result.contacts) == N  # "finished" may be lost (finding 10, G13)
+    assert len(nearby.own(result.contacts)) == N  # "finished" may be lost (finding 10, G13)
 
 
 G13_READOUTS = 100

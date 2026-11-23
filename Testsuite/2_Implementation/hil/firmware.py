@@ -26,7 +26,21 @@ from repo import BASE, BEACON, BUILD_OUTPUT, CONFIGS, CONTROL, FIRMWARE_TARGET, 
 
 DK = "nrf54l15dk/nrf54l15/cpuapp/ns"
 TAG = "nrf54l15tag/nrf54l15/cpuapp/ns"
-BUILD_ROOT = BUILD_OUTPUT / "west"
+
+# TF-M (NCS v3.4 and later) refuses build folders whose path is longer than
+# 90 characters, and <root>/<image>/Network_Beacon_nrf54/tfm inside the
+# repository exceeds that on Windows. There the west builds go to a short
+# folder on the repository's drive instead. Override: DSA_WEST_BUILD_ROOT.
+def _build_root() -> Path:
+    explicit = os.environ.get("DSA_WEST_BUILD_ROOT")
+    if explicit:
+        return Path(explicit)
+    if os.name == "nt":
+        return Path(REPO.drive + "/") / "dsa_west"
+    return BUILD_OUTPUT / "west"
+
+
+BUILD_ROOT = _build_root()
 
 
 class FirmwareError(RuntimeError):
@@ -52,7 +66,7 @@ NCS_ROOTS = [Path("C:/ncs"), Path.home() / "ncs", Path("/opt/nordic/ncs")]
 
 # The nRF Connect SDK version the firmware is developed and released with.
 # Change it here (or set DSA_NCS_VERSION) when the firmware moves to a new SDK.
-NCS_VERSION = os.environ.get("DSA_NCS_VERSION", "v3.3.0")
+NCS_VERSION = os.environ.get("DSA_NCS_VERSION", "v3.4.2")
 
 
 def _ncs_roots() -> list[Path]:
@@ -61,11 +75,22 @@ def _ncs_roots() -> list[Path]:
 
 
 def sdk_version(zephyr: Path) -> str | None:
-    """'v3.3.0' read from <sdk>/nrf/VERSION next to a zephyr folder."""
+    """'v3.4.2' read from <sdk>/nrf/VERSION next to a zephyr folder.
+
+    NCS up to v3.3 writes the plain version ("3.3.0"); from v3.4 the file
+    uses the Zephyr key format (VERSION_MAJOR = 3, MINOR, PATCHLEVEL,
+    EXTRAVERSION)."""
     version_file = zephyr.parent / "nrf" / "VERSION"
     if not version_file.exists():
         return None
-    return "v" + version_file.read_text(encoding="utf-8").strip()
+    text = version_file.read_text(encoding="utf-8")
+    keys = dict(re.findall(r"^\s*(\w+)\s*=\s*(\S*)\s*$", text, re.MULTILINE))
+    if "VERSION_MAJOR" not in keys:
+        return "v" + text.strip()
+    version = f"v{keys['VERSION_MAJOR']}.{keys.get('VERSION_MINOR', '0')}.{keys.get('PATCHLEVEL', '0')}"
+    if keys.get("EXTRAVERSION"):
+        version += f"-{keys['EXTRAVERSION']}"
+    return version
 
 
 def toolchain_dir() -> Path | None:
@@ -137,7 +162,21 @@ def zephyr_base() -> Path:
         "install it, or set DSA_NCS_ROOT / ZEPHYR_BASE")
 
 
+def cached_zephyr_base(build_dir: Path) -> Path | None:
+    """The ZEPHYR_BASE an existing build folder was configured with."""
+    cache = build_dir / "CMakeCache.txt"
+    if not cache.exists():
+        return None
+    m = re.search(r"^ZEPHYR_BASE:PATH=(.+)$", cache.read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
+    return Path(m.group(1).strip()) if m else None
+
+
 def build(image: Image, pristine: bool = False) -> Path:
+    cached = cached_zephyr_base(image.build_dir)
+    if not pristine and cached is not None and cached.resolve() != zephyr_base().resolve():
+        # A build folder configured with another SDK would otherwise be rebuilt
+        # incrementally against that old SDK, or fail in CMake.
+        pristine = True
     cmd = [west(), "build", "-b", image.board, "-d", str(image.build_dir), "--sysbuild"]
     if pristine:
         cmd += ["-p", "always"]

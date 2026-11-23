@@ -13,8 +13,20 @@ RSSI 30–99) and 10 self-reports. The fill is paced
 so a fill of *n* contacts leaves exactly the blocks a slow field fill would
 (`synthetic.flushed_contacts()`). Before 2026-11-21 the fill ran ahead of the
 storage work queue (lower priority) and every boot flushed once, after the
-whole fill: 24 000 contacts per boot at most. Real contacts DK A records
-from DK B (its beacon ID, not synthetic) are ignored in G7 and G8.
+whole fill: 24 000 contacts per boot at most.
+
+**Beacons nearby.** DK A records real contacts from DK B and from tags
+switched on in range, next to its synthetic ones. The counting tests
+(G2–G5, G7–G9, G11, G12) leave out records that are not synthetic **and**
+come from an ID seen advertising (`ble.nearby_beacon_ids`; DK B's ID from
+`boards.toml` is always known, an unknown ID triggers one 6 s rescan).
+At most 10 such records per readout; the synthetic contacts must still
+arrive complete, and every other non-synthetic record counts as
+corruption. A real contact recorded during the readout is delivered but
+not counted in `TIME_CONTACTS_VOLTAGE`, so G2 accepts a count of
+500 … 500 + real. G3 accepts a data level ≠ 0 after the drain only if a
+beacon other than DK A is advertising at that moment, and then at most the
+level of 10 contacts.
 
 **Input signals from the computer (BLE central, `2_Implementation/hil/ble.py`):**
 
@@ -111,7 +123,7 @@ hides addresses).
 
 | | |
 |---|---|
-| Input | `git worktree` of the newest `v*` tag; old beacon built with its `dsa_dev.conf` + `hil.conf` + `hil_flash.conf`, flashed with `--erase`; boot, collect the RTT log 10 s (flushed contacts counted from the `Flushed` lines; 1.0.0 has no paced fill and flushes 804); current hil image flashed **without** erase; reset; scan; full readout |
+| Input | `git worktree` of the newest `v*` tag; old beacon built with its `dsa_dev.conf` + `hil.conf` + `hil_flash.conf` on the pinned SDK (NCS v3.4.2, like all tests; `SB_CONFIG_PARTITION_MANAGER=y` because releases before the move have no `sysbuild.conf`), flashed with `--erase`; boot, collect the RTT log 10 s (flushed contacts counted from the `Flushed` lines; 1.0.0 has no paced fill and flushes 804); current hil image flashed **without** erase; reset; scan; full readout |
 | Implementation | `test_g10_firmware_update_keeps_data` |
 | Expected result | No storage fault bits; ≥ flushed + 500 contacts delivered (finding 1). |
 
