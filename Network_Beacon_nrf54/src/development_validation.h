@@ -11,4 +11,8 @@ void development_validation_fill_random_contacts(uint16_t count);
 void development_validation_fill_self_reports(uint16_t count);
 #endif
 
+#if defined(CONFIG_DSA_DEV_UPTIME_LOG)
+void development_validation_start_uptime_log(void);
+#endif
+
 #endif /* DEVELOPMENT_VALIDATION_H */

@@ -8,6 +8,21 @@ config DSA_DEV_VALIDATION
 	bool
 	default y if DSA_DEV_SYNTHETIC_CONTACTS
 	default y if DSA_DEV_SYNTHETIC_SELF_REPORTS
+	default y if DSA_DEV_UPTIME_LOG
+
+config DSA_DEV_UPTIME_LOG
+	bool "Print the uptime in milliseconds periodically"
+	default n
+	help
+	  Prints "Uptime <ms> ms" every DSA_DEV_UPTIME_LOG_INTERVAL_MS on the
+	  console, so a test can compare the beacon clock with the computer's
+	  clock at millisecond resolution (Testsuite F3, B5). Development only.
+
+config DSA_DEV_UPTIME_LOG_INTERVAL_MS
+	int "Uptime log interval in milliseconds"
+	depends on DSA_DEV_UPTIME_LOG
+	default 1000
+	range 100 600000
 
 config DSA_DEV_SYNTHETIC_CONTACTS
 	bool "Insert synthetic contacts at startup"

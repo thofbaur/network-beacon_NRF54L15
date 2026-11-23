@@ -11,6 +11,7 @@ import time
 import pytest
 
 import ble
+import drift
 import firmware
 from dut import Dut
 from findings import finding
@@ -63,32 +64,21 @@ def test_f2_version_reported_at_boot(lab):
 
 
 @pytest.mark.slow
-@pytest.mark.ble
 def test_f3_timer_drift_against_pc_clock(lab):
-    """Beacon uptime (TIME_CONTACTS_VOLTAGE) vs PC clock over 60 minutes."""
-    lab.ensure_a(firmware.beacon_hil())
+    """Beacon uptime vs the computer clock over 60 minutes, millisecond
+    resolution (hil/drift.py): a checkpoint every 5 min, debugger detached
+    in between. Limit 50 ppm (B5: tags ran about +240 ppm in the field)."""
+    lab.ensure_a(firmware.beacon_hil((firmware.CONFIGS / "hil_uptime.conf",), suffix="_uptime"))
     lab.reset_a()
-    samples = []
-    missed = 0
-    end = time.monotonic() + 3600
-    while time.monotonic() < end:
-        advert = lab.advert_a()
-        t_pc = time.monotonic()
-        result = ble.readout(advert, timeout=60)
-        if result.tcv is None:  # readout dropped before the first packet: skip this sample
-            missed += 1
-        else:
-            samples.append((t_pc, result.tcv[0]))
-        time.sleep(30)
-    n = len(samples)
-    print(f"{missed} of {n + missed} readouts delivered no TIME_CONTACTS_VOLTAGE packet")
-    assert missed <= max(3, (n + missed) // 20), f"{missed} of {n + missed} readouts failed"
-    mean_x = sum(x for x, _ in samples) / n
-    mean_y = sum(y for _, y in samples) / n
-    slope = sum((x - mean_x) * (y - mean_y) for x, y in samples) / sum((x - mean_x) ** 2 for x, _ in samples)
-    drift_ppm = (slope - 1.0) * 1e6
-    print(f"timer drift: {drift_ppm:+.1f} ppm over {n} samples")
-    assert abs(drift_ppm) < 250, f"beacon timer drifts {drift_ppm:+.1f} ppm against the PC clock"
+    lab.close()  # detach: the chip must sleep as in the field
+    result = drift.DriftResult()
+    for i in range(13):
+        if i:
+            time.sleep(300)
+        result.checkpoints.append(drift.checkpoint(lab.boards.dk_a.jlink_serial))
+    print(f"timer drift: {result.drift_ppm:+.1f} ppm over {result.span_s / 60:.0f} min, "
+          f"largest residual {result.residual_ms:.1f} ms")
+    assert abs(result.drift_ppm) < 50, f"beacon timer drifts {result.drift_ppm:+.1f} ppm against the computer clock"
 
 
 def test_f4_watchdog_recovers_from_hang(lab):

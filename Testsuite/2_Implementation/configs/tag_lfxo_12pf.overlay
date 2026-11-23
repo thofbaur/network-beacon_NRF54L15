@@ -1,0 +1,7 @@
+/* Test-only devicetree overlay for the B5 bench (tag): LFXO internal load
+ * capacitance 12 pF instead of the board's 9 pF, to measure how strongly
+ * the load moves the clock.
+ */
+&lfxo {
+	load-capacitance-femtofarad = <12000>;
+};

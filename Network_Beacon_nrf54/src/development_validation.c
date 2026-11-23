@@ -65,3 +65,25 @@ void development_validation_fill_self_reports(uint16_t count)
 	printk("Filled self-report buffer with %u synthetic entries\n", count);
 }
 #endif
+
+#if defined(CONFIG_DSA_DEV_UPTIME_LOG)
+/* Clock check (Testsuite F3, B5): the line carries the uptime at the moment
+ * it is printed; the computer stamps it when it reads the line.
+ */
+static void uptime_log_handler(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(uptime_log_work, uptime_log_handler);
+
+static void uptime_log_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+
+	printk("Uptime %lld ms\n", k_uptime_get());
+	k_work_reschedule(&uptime_log_work,
+			  K_MSEC(CONFIG_DSA_DEV_UPTIME_LOG_INTERVAL_MS));
+}
+
+void development_validation_start_uptime_log(void)
+{
+	k_work_reschedule(&uptime_log_work, K_NO_WAIT);
+}
+#endif

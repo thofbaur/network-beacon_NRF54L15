@@ -7,7 +7,7 @@ toolchain (found automatically) for building and flashing.
 
 **Input signals available on DK A:** firmware image flashed with
 `west flash --dev-id <serial>` (optionally `--erase`), hardware reset over
-SWD (`JLink.reset()`), elapsed wall-clock time, and – for F2/F3 – BLE scans
+SWD (`JLink.reset()`), elapsed wall-clock time, and – for F2 – BLE scans
 and readouts from the computer's adapter. Outputs: RTT console text, BLE
 advertisement and readout data.
 
@@ -55,11 +55,15 @@ advertisement and readout data.
 
 | | |
 |---|---|
-| Input | hil image; reset; every 30 s for 60 min: BLE scan + readout, recording PC monotonic time at readout start and the uptime field of `TIME_CONTACTS_VOLTAGE` |
-| Requirements | DK A, Bluetooth adapter; 60 min (`--slow`) |
+| Input | hil image with `configs/hil_uptime.conf` (RTT line `Uptime <ms> ms` every second, `CONFIG_DSA_DEV_UPTIME_LOG`); reset; J-Link detached; 13 checkpoints 5 min apart (60 min). A checkpoint connects for 10 s, stamps each `Uptime` line with the PC clock and keeps the smallest offset (PC time − uptime); `2_Implementation/hil/drift.py` |
+| Requirements | DK A **without a tag on its Debug out** (the hil DK image is flashed through DK A's J-Link, which a tag on Debug out would receive); 60 min (`--slow`). No Bluetooth adapter needed. |
 | Automated | ⚙️ overnight before release |
 | Implementation | `2_Implementation/tests/hil/test_f_dk_a.py::test_f3_timer_drift_against_pc_clock` |
-| Expected result | Linear fit of uptime over PC time: |slope − 1| < 250 ppm (value printed). |
+| Expected result | Least-squares line through the offsets: \|drift\| < 50 ppm (drift, span and largest residual printed). The PC clock is the reference; against NTP it was within about 5 ppm (2026-11-23), keep it synchronised. |
+
+The same method measures tags (B5): the tag sits on DK A's Debug out and
+gets a tag image with `hil_uptime.conf`; the 2026-11-23 bench (`3_Results/2026-11-23_B5_lfxo_drift_tags_ad35d08-dirty`)
+used it with DK B as a simultaneous reference.
 
 ---
 

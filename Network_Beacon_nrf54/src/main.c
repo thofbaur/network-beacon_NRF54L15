@@ -79,6 +79,10 @@ int main(void)
 		CONFIG_DSA_DEV_SYNTHETIC_SELF_REPORT_COUNT);
 #endif
 
+#if defined(CONFIG_DSA_DEV_UPTIME_LOG)
+	development_validation_start_uptime_log();
+#endif
+
 	k_sleep(K_FOREVER);
 	return 0;
 }
