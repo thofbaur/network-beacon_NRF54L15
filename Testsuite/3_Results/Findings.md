@@ -16,7 +16,7 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 | 6 | Low | Logger `--exclude` / `--omit-*` options have no effect | B3 `exclude_option_omits_matching_lines` | 2026-10-02 | Open |
 | 7 | Low | Logger crashes with a traceback when the COM port disappears | B6 `lost_port_is_reported_as_error` | 2026-10-02 | Open |
 | 8 | Low | Scan_New_Tags workflow gap and outdated HowTo | A3 `read_tags_csv_is_accepted_by_generate_ids`, `howto_matches_generate_ids_cli`; H7 works around it | 2026-10-02 | Open |
-| 9 | Low | Release build still contains printk | E3 `release_build_config` with `--release-build-dir .build/west/beacon_release` | 2026-10-02 | Open |
+| 9 | Low | Release build still contains printk | E3 `release_build_config` (with `--run-builds` or `--release-build-dir`), `release_conf_files_switch_off_boot_banners` | 2026-10-02 | Fixed (commit "Fix B12: no printk in the beacon release build", 2026-11-24; E1/E2, E3 on the tag release build) |
 | 10 | Medium | Last notification (`finished`) sometimes lost because the beacon disconnects right after it (details below) | G13; G9, G14, H12 | 2026-11-22 | Fixed (commit "Fix B17", 2026-11-24; G9, G13, G14 on DK A; the Base was not affected, H12) |
 | 11 | High | Contact flush slows down to tens of seconds as the flash fills (details below) | C1 `append_writes_only_the_block_record`, `no_metadata_write_while_full`, `power_cut_at_every_write_while_full`; F5; G11 | 2026-11-23 | Fixed (commit "Fix B18", 2026-11-24; host, F1/F5 and G on DK A; one compaction per partial export remains, see below) |
 | 12 | Medium | `Transfer complete` missing in 22 % of the field readouts that delivered all contacts; not finding 10 (details below) | – (field data; H12 passes) | 2026-11-24 | Open |
@@ -191,6 +191,15 @@ option and sequential IDs.
 `CONFIG_NCS_BOOT_BANNER=y` selects `PRINTK`. Every `printk()` stays in the
 production image (output goes nowhere because the console is off – flash
 and CPU cost only). Fix candidate: `CONFIG_NCS_BOOT_BANNER=n`.
+
+**Fixed 2026-11-24 (B12).** `CONFIG_NCS_BOOT_BANNER=n` alone is not enough:
+Zephyr's own `CONFIG_BOOT_BANNER` (default `y`) selects `PRINTK` as well.
+`prj.conf` now switches both off; `hil.conf` switches them on again for the
+test builds (SDK version in the RTT log). The tag release build has
+`CONFIG_PRINTK=n` and 173 208 bytes of code (187 668 before). E3 checks
+both options in the release files and, with `--run-builds`, builds the tag
+release image itself and checks its `.config`. The Base keeps the banner on
+its data UART; that belongs to S9.
 
 ### 10 – `finished` lost when the beacon disconnects right after it
 

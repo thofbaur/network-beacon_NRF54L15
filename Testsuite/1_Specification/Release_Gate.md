@@ -8,7 +8,7 @@ accepted risk.
 | Gate | Required | Record |
 |---|---|---|
 | Merge to main | A–E (`pytest`); F and G when storage, NUS or radio code changed | optional |
-| Firmware release | A–H on the release commit including `--slow`; G10 against the previous release tag; E3 with `--release-build-dir` of the release build; coverage report reviewed for new untested branches | `pytest --record --coverage` run in `3_Results/` |
+| Firmware release | A–H on the release commit including `--slow`; G10 against the previous release tag; E3 with `--release-build-dir` of the release build (or `--run-builds`); coverage report reviewed for new untested branches | `pytest --record --coverage` run in `3_Results/` |
 | Field deployment | Release gate passed; H9 with the deployment tags; class I signed off | Filled `TAG_CHECKLIST.md` in `3_Results/Tag_Checklists/` |
 
 ## Rules

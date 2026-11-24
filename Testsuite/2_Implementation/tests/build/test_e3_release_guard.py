@@ -3,8 +3,9 @@ development or test options (synthetic data, forced ID, console output, eco
 LED indicator) and identifies its version.
 
 The static part always runs on the configuration files the release build
-uses. Pass --release-build-dir <dir> to also inspect the generated .config
-of an actual release build. See 1_Specification/E_build.md.
+uses. The generated .config of a release build is inspected with
+--release-build-dir <dir>, or with --run-builds on a fresh tag release
+build. See 1_Specification/E_build.md.
 """
 
 from __future__ import annotations
@@ -29,7 +30,12 @@ FORBIDDEN_Y = [
     "CONFIG_CONSOLE",
     "CONFIG_UART_CONSOLE",
     "CONFIG_RTT_CONSOLE",
+    "CONFIG_BOOT_BANNER",
+    "CONFIG_NCS_BOOT_BANNER",
 ]
+# Default y in Zephyr / NCS, so the release files must switch them off
+# explicitly; either one selects PRINTK (B12, finding 9).
+EXPLICIT_N = ["CONFIG_BOOT_BANNER", "CONFIG_NCS_BOOT_BANNER"]
 
 
 def conf_values() -> dict[str, str]:
@@ -45,6 +51,11 @@ def conf_values() -> dict[str, str]:
 @pytest.mark.parametrize("symbol", FORBIDDEN_Y)
 def test_e3_release_conf_files_disable_dev_options(symbol):
     assert conf_values().get(symbol, "n") != "y", f"{symbol}=y in the release configuration files"
+
+
+@pytest.mark.parametrize("symbol", EXPLICIT_N)
+def test_e3_release_conf_files_switch_off_boot_banners(symbol):
+    assert conf_values().get(symbol) == "n", f"{symbol}=n missing in the release configuration files"
 
 
 def test_e3_release_build_does_not_pull_dev_conf():
@@ -69,7 +80,11 @@ def test_e3_base_release_conf_files_do_not_autostart():
 def test_e3_release_build_config(pytestconfig):
     build_dir = pytestconfig.getoption("--release-build-dir")
     if not build_dir:
-        pytest.skip("pass --release-build-dir <dir> to inspect a release build's .config")
+        if not pytestconfig.getoption("--run-builds"):
+            pytest.skip("pass --release-build-dir <dir> or --run-builds to inspect a release build's .config")
+        image = firmware.beacon_release(firmware.TAG)
+        firmware.build(image)
+        build_dir = image.build_dir
     values = firmware.dot_config(Path(build_dir), "Network_Beacon_nrf54")
     enabled = [s for s in FORBIDDEN_Y if values.get(s) == "y"]
     assert not enabled, f"release build enables {enabled}"

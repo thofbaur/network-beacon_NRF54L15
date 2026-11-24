@@ -35,6 +35,7 @@ when installed).
 | `pytest --coverage` | same, plus coverage report (firmware C + Python) | C: gcc + gcov or clang + llvm-cov (see below) |
 | `pytest --run-builds 2_Implementation/tests/build` | E1, E2 (west build matrix) | nRF Connect SDK v3.4.2 (pinned in `hil/firmware.py`, found automatically) |
 | `pytest 2_Implementation/tests/build --release-build-dir <dir>` | E3 on a real release build | a release build directory |
+| `pytest --run-builds 2_Implementation/tests/build/test_e3_release_guard.py` | E3 on a fresh tag release build | nRF Connect SDK |
 | `pytest --hil 2_Implementation/tests/hil/test_f_dk_a.py` | F | DK A, `0_Environment/boards.toml` |
 | `pytest --hil 2_Implementation/tests/hil/test_g_ble.py` | G | DK A + Bluetooth adapter |
 | `pytest --hil 2_Implementation/tests/hil/test_h_two_dk.py` | H | DK A + DK B (+ Bluetooth) |
