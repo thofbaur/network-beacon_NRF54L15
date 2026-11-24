@@ -131,6 +131,17 @@ def lab(boards):
     lab.close()
 
 
+@pytest.fixture(scope="module")
+def quiet_dk_b(lab):
+    """For the tests of DK A alone (F, G). DK B lies next to DK A: as a
+    beacon (e.g. left by an H test) DK A records it and exact counts fail;
+    as a Base with autostart (H5, H6, H9, H12) it connects to DK A and reads
+    it out, so scans and readouts of DK A fail. The Control release image
+    advertises only on a button press."""
+    if lab.boards.dk_b is not None:
+        lab.ensure_b(firmware.control_release())
+
+
 @pytest.fixture
 def hil_beacon(lab) -> Lab:
     """DK A runs the hil beacon build, freshly reset (500 contacts in RAM).

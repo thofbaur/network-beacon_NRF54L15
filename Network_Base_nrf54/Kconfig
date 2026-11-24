@@ -30,6 +30,15 @@ config DSA_TARGET_BEACON_ID
 	  beacon id that satisfies the other connect criteria (name,
 	  manufacturer data, readout level).
 
+config DSA_BASE_AUTOSTART
+	bool "Start connecting at boot (test only)"
+	default n
+	help
+	  Start scanning and connecting at boot with DSA_READOUT_LEVEL, as
+	  if a button had been pressed. For the hardware tests with DK B as
+	  Base (Testsuite H5, H6, H9, H12); production Bases wait for a
+	  button press.
+
 choice DSA_OUTPUT_FORMAT
 	prompt "DSA output data format"
 	default DSA_OUTPUT_FORMAT_PARSED

@@ -6,7 +6,9 @@ Readout protocol (Network_Beacon_nrf54/src/nus.c):
   2. write "st" to the NUS RX characteristic
   3. beacon notifies: TIME_CONTACTS_VOLTAGE, then DATA / SELF_REPORT / ECO_LOG
      batches - each batch waits for an ack {0xAC, flag, count} written to RX
-     (2 s timeout) - then CONTROL "finished"; the beacon disconnects.
+     (2 s timeout) - then CONTROL "finished"
+  4. the central disconnects (the Base 50 ms after "finished"); the beacon
+     disconnects itself only if the central has not within about 1 s (B17).
 Notifications are decoded with dsa_logger.parse_payload, so the tests use the
 same decoder as production.
 
@@ -185,7 +187,8 @@ class Readout:
     self_reports: list[int] = field(default_factory=list)
     eco_sessions: list[tuple[int, int]] = field(default_factory=list)
     finished: bool = False
-    disconnected_by_peer: bool = False
+    disconnected_by_peer: bool = False  # the beacon ended the link, not the computer
+    peer_disconnect_after_finished_s: float | None = None  # with close_after_finished=None
     notifications: list[bytes] = field(default_factory=list)
     mtu: int = 0
     duration_s: float = 0.0
@@ -226,10 +229,12 @@ def _mtu(client) -> int:
         return 0
 
 
-# Connection setup that Windows aborts right after the beacon dropped the
-# previous connection ("Der Vorgang wurde durch den Benutzer abgebrochen").
-# Retried only while nothing has been written to the beacon yet, so a retry
-# never changes what the beacon sees.
+# Connection setup that Windows aborts right after the previous connection
+# ended ("Der Vorgang wurde durch den Benutzer abgebrochen"), or whose service
+# discovery bleak's WinRT backend ends with a bare AssertionError (no result;
+# seen in G13 since the computer ends the link itself, B17). Retried only
+# while nothing has been written to the beacon yet, so a retry never changes
+# what the beacon sees.
 SETUP_ATTEMPTS = 3
 
 
@@ -241,7 +246,7 @@ def _with_setup_retry(run):
         state = {"sent": False}
         try:
             return run(state)
-        except (OSError, BleakError, asyncio.TimeoutError):
+        except (OSError, BleakError, asyncio.TimeoutError, AssertionError):
             if state["sent"] or attempt == SETUP_ATTEMPTS:
                 raise
             time.sleep(1.0)
@@ -256,6 +261,7 @@ async def _readout(
     enable_notify_first: bool,
     timeout: float,
     extra_writes: list[bytes],
+    close_after_finished: float | None,
 ) -> Readout:
     from bleak import BleakClient
     from bleak.exc import BleakError
@@ -265,9 +271,14 @@ async def _readout(
     queue: asyncio.Queue[bytes] = asyncio.Queue()
     batch_index: dict[int, int] = {}
     start = time.monotonic()
+    closing = False
+    finished_at: float | None = None
 
     def on_disconnect(_client):
-        result.disconnected_by_peer = True
+        if not closing:
+            result.disconnected_by_peer = True
+            if finished_at is not None:
+                result.peer_disconnect_after_finished_s = time.monotonic() - finished_at
         disconnected.set()
 
     async with BleakClient(advert.device, disconnected_callback=on_disconnect, **_bluez()) as client:
@@ -296,6 +307,8 @@ async def _readout(
                 result.notifications.append(data)
                 result.mtu = _mtu(client) or result.mtu
                 _decode_into(result, data)
+                if result.finished and finished_at is None:
+                    finished_at = time.monotonic()
                 flag = data[0]
                 if flag in (frames.FLAG_DATA, frames.FLAG_SELF_REPORT, frames.FLAG_ECO_LOG) and len(data) >= 2:
                     index = batch_index.get(flag, 0)
@@ -308,10 +321,15 @@ async def _readout(
                         break
             result.mtu = _mtu(client) or result.mtu
             if result.finished:
-                try:
-                    await asyncio.wait_for(disconnected.wait(), 5.0)
-                except asyncio.TimeoutError:
-                    pass
+                if close_after_finished is not None:
+                    # Like the Base: disconnect shortly after "finished".
+                    await asyncio.sleep(close_after_finished)
+                    closing = not disconnected.is_set()
+                else:
+                    try:
+                        await asyncio.wait_for(disconnected.wait(), 5.0)
+                    except asyncio.TimeoutError:
+                        pass
         except (OSError, BleakError) as exc:
             # Windows aborts a pending GATT operation when the beacon drops the
             # link (e.g. after an ack timeout). A drop the beacon caused ends
@@ -325,10 +343,10 @@ async def _readout(
                 raise exc from None  # the link is still up: a real failure
             result.mtu = _mtu(client) or result.mtu
         finally:
-            # The beacon disconnects as soon as "finished" is sent. The
-            # disconnect callback, or an ack write Windows aborts because of
-            # it, can end the loop while notifications (often "finished")
-            # still wait in the queue; read them on every path.
+            # A beacon disconnect (fault paths, firmware before B17), or an
+            # ack write Windows aborts because of it, can end the loop while
+            # notifications (often "finished") still wait in the queue; read
+            # them on every path.
             if disconnect_after_batches is None:
                 while not queue.empty():
                     data = queue.get_nowait()
@@ -346,10 +364,14 @@ def readout(
     enable_notify_first: bool = True,
     timeout: float = 120.0,
     extra_writes: list[bytes] | None = None,
+    close_after_finished: float | None = 0.05,
 ) -> Readout:
+    """close_after_finished: seconds after "finished" until the computer
+    disconnects (0.05 like the Base); None keeps the link open and records
+    when the beacon ends it (peer_disconnect_after_finished_s)."""
     return _with_setup_retry(lambda state: asyncio.run(
         _readout(state, advert, ack_policy, disconnect_after_batches, send_start, enable_notify_first,
-                 timeout, extra_writes or [])
+                 timeout, extra_writes or [], close_after_finished)
     ))
 
 

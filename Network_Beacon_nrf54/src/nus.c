@@ -47,7 +47,6 @@ static struct bt_conn *current_conn;
 static bool nus_notifications_enabled;
 static bool transfer_active;
 static atomic_t pending_nus_sends;
-static atomic_t disconnect_when_sent;
 static struct bt_gatt_exchange_params mtu_exchange_params;
 static struct bt_conn *transfer_conn;
 static uint8_t nus_ack_wait_domain;
@@ -56,10 +55,12 @@ static bool nus_ack_wait_active;
 
 static void transfer_work_handler(struct k_work *work);
 static void nus_idle_timeout_handler(struct k_work *work);
+static void nus_finish_timeout_handler(struct k_work *work);
 static void disconnect_nus_connection(struct bt_conn *conn);
 
 static K_WORK_DEFINE(transfer_work, transfer_work_handler);
 static K_WORK_DELAYABLE_DEFINE(nus_idle_timeout_work, nus_idle_timeout_handler);
+static K_WORK_DELAYABLE_DEFINE(nus_finish_timeout_work, nus_finish_timeout_handler);
 static K_SEM_DEFINE(nus_sent_sem, 0, 1);
 static K_SEM_DEFINE(nus_ack_sem, 0, 1);
 static K_MUTEX_DEFINE(nus_state_lock);
@@ -175,6 +176,31 @@ static void nus_idle_timeout_handler(struct k_work *work)
 	bt_conn_unref(conn);
 }
 
+/* B17: the beacon used to disconnect as soon as the stack reported
+ * "finished" sent. That only means the central's controller acknowledged
+ * it; a central whose host had not processed it yet when the link ended
+ * dropped it (1-3 in 40 readouts with a Windows central). The central ends
+ * the link after "finished" (the Base 50 ms after it); the beacon does so
+ * only if the central stays connected.
+ */
+static void nus_finish_timeout_handler(struct k_work *work)
+{
+	struct bt_conn *conn;
+
+	ARG_UNUSED(work);
+
+	k_mutex_lock(&nus_state_lock, K_FOREVER);
+	conn = current_conn ? bt_conn_ref(current_conn) : NULL;
+	k_mutex_unlock(&nus_state_lock);
+	if (!conn) {
+		return;
+	}
+
+	printk("Central still connected after finished, disconnecting\n");
+	disconnect_nus_connection(conn);
+	bt_conn_unref(conn);
+}
+
 static int nus_send_confirmed(struct bt_conn *conn, const void *data,
 			      uint16_t len)
 {
@@ -242,14 +268,6 @@ static void disconnect_nus_connection(struct bt_conn *conn)
 {
 	if (bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN)) {
 		printk("Failed to disconnect NUS connection\n");
-	}
-}
-
-static void disconnect_if_drained(struct bt_conn *conn)
-{
-	if (atomic_get(&pending_nus_sends) == 0 &&
-	    atomic_cas(&disconnect_when_sent, 1, 0)) {
-		disconnect_nus_connection(conn);
 	}
 }
 
@@ -793,8 +811,9 @@ static void transfer_work_handler(struct k_work *work)
 		printk("Failed to send NUS finished response (err %d)\n", err);
 		goto transfer_failed;
 	} else {
-		atomic_set(&disconnect_when_sent, 1);
-		disconnect_if_drained(conn);
+		k_work_reschedule(
+			&nus_finish_timeout_work,
+			K_MSEC(CONFIG_DSA_NUS_FINISH_DISCONNECT_TIMEOUT_MS));
 		printk("Sent finished message\n");
 	}
 
@@ -822,8 +841,6 @@ static void nus_sent(struct bt_conn *conn)
 	if (atomic_cas(&pending_nus_sends, 1, 0)) {
 		k_sem_give(&nus_sent_sem);
 	}
-
-	disconnect_if_drained(conn);
 }
 
 static void nus_send_enabled(enum bt_nus_send_status status)
@@ -896,7 +913,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	}
 	k_mutex_unlock(&nus_state_lock);
 
-	atomic_set(&disconnect_when_sent, 0);
+	k_work_cancel_delayable(&nus_finish_timeout_work);
 	nus_idle_timeout_cancel();
 	if (current_ref) {
 		bt_conn_unref(current_ref);
@@ -945,7 +962,6 @@ int nus_service_init(void)
 	int err;
 
 	atomic_set(&pending_nus_sends, 0);
-	atomic_set(&disconnect_when_sent, 0);
 
 	err = bt_nus_init(&nus_cb);
 	if (err) {

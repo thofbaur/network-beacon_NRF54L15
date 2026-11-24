@@ -20,6 +20,11 @@ from repo import BEACON, PREREQ, read_text
 pytestmark = pytest.mark.hil
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _quiet_dk_b(quiet_dk_b):
+    """DK A alone: see conftest.quiet_dk_b."""
+
+
 F1_TIMEOUT_S = 600
 
 

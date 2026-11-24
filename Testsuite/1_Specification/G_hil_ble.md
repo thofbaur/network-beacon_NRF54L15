@@ -107,9 +107,9 @@ hides addresses).
 
 | | |
 |---|---|
-| Input | `hil_flash` image with `--erase`, boot and full readout (drains the block the boot after `west flash` may write); reset, collect the RTT log 10 s (flushed contacts counted from the `Flushed` lines, must be 6432); reset; boot, wait 10 s; full readout |
+| Input | `hil_flash` image with `--erase`, boot and full readout (drains the block the boot after `west flash` may write); reset, collect the RTT log 10 s (flushed entries counted from the `Flushed` lines, must be 6432); reset; boot, collect the RTT log 10 s; full readout with the RTT log read in the background |
 | Implementation | `test_g8_flushed_contacts_survive_reset` |
-| Expected result | 30000 + 6432 contacts (finding 1). |
+| Expected result | Every timer 1–30000 of this boot; timers 1..k twice with flushed − (real contacts left out) ≤ k ≤ flushed: real contacts of a beacon in range recorded in boot 1 before or during its fill are among the flushed entries and take the place of synthetic ones (finding 13); no timer more than twice (unless its low byte is a nearby beacon's ID: a real contact looking synthetic); no corrupted record (finding 1). On failure G8 reads out a second time and reports whether the missing contacts arrive then, with the RTT lines about unacknowledged batches, full RAM and failed flushes. |
 
 ### G9 – Readout duration and packet size
 
@@ -117,7 +117,7 @@ hides addresses).
 |---|---|
 | Input | Full readout; negotiated MTU from the BLE stack |
 | Implementation | `test_g9_readout_duration_and_packet_size` |
-| Expected result | All 500 contacts, link ended by the beacon; no notification > MTU − 3; duration < 30 s. Run on Windows **and** macOS. The `finished` packet is not required here (finding 10, G13). |
+| Expected result | All 500 contacts and `finished` (the computer then disconnects after 50 ms, like the Base; B17); no notification > MTU − 3; duration < 30 s. Run on Windows **and** macOS. |
 
 ### G10 – Firmware update with data on the device (slow)
 
@@ -147,6 +147,14 @@ hides addresses).
 
 | | |
 |---|---|
-| Input | 100 × (reset DK A, full readout of the 500 synthetic contacts) |
+| Input | 100 × (reset DK A, full readout of the 500 synthetic contacts; the computer disconnects 50 ms after `finished`) |
 | Implementation | `test_g13_finished_delivered_in_every_readout` |
-| Expected result | Every readout ends with the `finished` control packet. **Expected to fail today – finding 10** (about 1–3 in 40 readouts lose it on Windows; 2026-11-22). |
+| Expected result | Every readout ends with the `finished` control packet (finding 10: before B17, 1–3 in 40 readouts lost it on Windows because the beacon dropped the link right after it). |
+
+### G14 – Beacon ends the link when the central stays
+
+| | |
+|---|---|
+| Input | Full readout; the computer stays connected after `finished` (`close_after_finished=None`) |
+| Implementation | `test_g14_beacon_disconnects_when_central_stays` |
+| Expected result | All 500 contacts and `finished`; the beacon ends the link 0.7–2.0 s after `finished` (`CONFIG_DSA_NUS_FINISH_DISCONNECT_TIMEOUT_MS` = 1000, B17). |

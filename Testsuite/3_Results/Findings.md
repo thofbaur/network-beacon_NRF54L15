@@ -17,8 +17,10 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 | 7 | Low | Logger crashes with a traceback when the COM port disappears | B6 `lost_port_is_reported_as_error` | 2026-10-02 | Open |
 | 8 | Low | Scan_New_Tags workflow gap and outdated HowTo | A3 `read_tags_csv_is_accepted_by_generate_ids`, `howto_matches_generate_ids_cli`; H7 works around it | 2026-10-02 | Open |
 | 9 | Low | Release build still contains printk | E3 `release_build_config` with `--release-build-dir .build/west/beacon_release` | 2026-10-02 | Open |
-| 10 | Medium | Last notification (`finished`) sometimes lost because the beacon disconnects right after it (details below) | G13 | 2026-11-22 | Open |
+| 10 | Medium | Last notification (`finished`) sometimes lost because the beacon disconnects right after it (details below) | G13; G9, G14, H12 | 2026-11-22 | Fixed (commit "Fix B17", 2026-11-24; G9, G13, G14 on DK A; the Base was not affected, H12) |
 | 11 | High | Contact flush slows down to tens of seconds as the flash fills (details below) | C1 `append_writes_only_the_block_record`, `no_metadata_write_while_full`, `power_cut_at_every_write_while_full`; F5; G11 | 2026-11-23 | Fixed (commit "Fix B18", 2026-11-24; host, F1/F5 and G on DK A; one compaction per partial export remains, see below) |
+| 12 | Medium | `Transfer complete` missing in 22 % of the field readouts that delivered all contacts; not finding 10 (details below) | – (field data; H12 passes) | 2026-11-24 | Open |
+| 13 | Low | One contact missing in G8 (36431 of 36432): test expectation, not a firmware defect (details below) | G8 | 2026-11-24 | Fixed (test, commit "Fix B17", 2026-11-24) |
 
 ## Details
 
@@ -210,6 +212,17 @@ timeout (about 1 s), before the beacon disconnects itself. G9 and G12 no
 longer require `finished`; G13 (slow, 100 readouts) is marked with this
 finding.
 
+The Base (Zephyr central) is not affected: H12 (2026-11-24, DK B as Base
+with autostart, DK A with the firmware before the fix, 100 readouts after a
+reset each) saw `Transfer complete` in 100 of 100 readouts. The loss is
+specific to the Windows central of the test suite.
+
+Fix (2026-11-24, "Fix B17"): after `finished` the beacon waits for the
+central to disconnect (the Base does so 50 ms after it) and disconnects
+itself only after `CONFIG_DSA_NUS_FINISH_DISCONNECT_TIMEOUT_MS` (1000 ms);
+the computer disconnects 50 ms after `finished` like the Base. G9 requires
+`finished` again; G14 checks the timeout path.
+
 ### 11 – Contact flush slows down to tens of seconds as the flash fills
 
 Found while checking the B2 fix with G11 (2026-11-23, DK A, NCS v3.4.2,
@@ -274,3 +287,46 @@ with the store full and the ring gone round since the last metadata save
 to NVS: after an export that leaves blocks unread, the refill copies those
 blocks once (3 appends, 11 s for 139 blocks), then fast again; F5 allows
 this once.
+
+### 12 – `Transfer complete` missing in field readouts
+
+Found while analysing finding 10 (2026-11-24) in the Postprocessing readout
+table (`Postprocessing/Output/pipeline/timer_zero/readout_overview.csv`, field
+logs from 2026-08): of 6169 readouts that delivered all contacts of
+their `Contact Count`, 1359 (22 %) have no `Transfer complete` line. Samples
+end right after the last contact or eco session, and the Base's next beacon
+starts in the same second. The Postprocessing pipeline counts a readout as
+complete only with that line, so the uptime model loses the real-time bound
+of these readouts.
+
+Not finding 10: with the Base as central `finished` arrived in 100 of 100
+readouts on the bench (H12). Open candidates: the transfer ends after the
+contacts (self-report or eco export failing, a disconnect before
+`finished`), the Base output queue dropping lines under load (several
+beacons, `output_queue_is_drained`), or the UART/logger path (findings 5, S1).
+Next step: a Base readout loop with several beacons and real self-report/eco
+data, and the Base log of a field readout without the line.
+
+### 13 – One contact missing once in G8
+
+In the regression run after the B17 fix (2026-11-24, DK A, DK B as Control,
+tag 153 in range) G8 delivered 36431 of 36432 contacts after the reset. It
+passed in 10 further runs without a tag in range and failed in 1 of 5 runs
+with DK B as a partner beacon next to DK A (temporary variant, not kept),
+with the new diagnosis: timer 6432 came only once, a second readout did not
+deliver it, no RTT event, and among the records left out as nearby was a
+tag contact with timer 0.
+
+Cause, in the test: G8 expected timers 1..6432 twice, because boot 1
+flushed 6432 entries before the reset. But a real contact recorded at boot,
+before the synthetic fill, is the oldest RAM entry and goes into the first
+flushed block, so boot 1 flushed timers 1..6431 and that contact. The beacon
+kept every entry; nothing was lost.
+
+Fix (test only): G8 now expects timers 1..k twice with `flushed` minus the
+real contacts left out ≤ k ≤ `flushed`, every timer of the boot once, no
+timer more than twice (unless it can be a real contact looking synthetic)
+and no corrupted record. On failure it reads out a second time and reports
+the missing timers, whether they arrive then, and the RTT lines about
+unacknowledged batches, full RAM and failed flushes (RTT read in the
+background during the readout).

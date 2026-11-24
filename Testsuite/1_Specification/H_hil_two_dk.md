@@ -73,14 +73,14 @@ LED active, `0x22` LED interval, `0x64` RSSI network, `0x65` RSSI location,
 
 ### H5 – Production chain through the Base
 
-**Prerequisite (H5, H6, H9):** `CONFIG_DSA_BASE_AUTOSTART` in Network_Base_nrf54.
-Today the Base connects only after button0..3 is pressed on DK B; the tests
-need it to start connecting at boot (`hil/firmware.py` sets the option in the
-`base_hil` image as soon as it exists).
+**Base autostart (H5, H6, H9, H12):** a production Base connects only after
+button0..3 is pressed on DK B. `CONFIG_DSA_BASE_AUTOSTART` (test only, default
+n; 2026-11-24) starts scanning at boot with `CONFIG_DSA_READOUT_LEVEL`;
+`hil/firmware.py` sets it in the `base_hil` image.
 
 | Case | Input | Expected result |
 |---|---|---|
-| `test_h5_production_chain_through_base` | DK B = Base targeting DK A; DK B UART captured and decoded with `dsa_logger` until `finished` (≤ 180 s) | Contacts 1–500 exactly once; `Contact Count: 500`; 10 self-report lines. |
+| `test_h5_production_chain_through_base` | DK B = Base targeting DK A; DK B UART captured and decoded with `dsa_logger`; reset of DK A; the readouts until all 500 synthetic contacts arrived (the Base may read DK A while it still fills, ≤ 180 s; as in H12) | Contacts 1–500 exactly once across those readouts; at most 10 records that are not synthetic (tags in range); `Transfer complete` after the last one; a `Contact Count` line; 10 self-report lines. |
 | `test_h5_production_chain_with_id_48` | DK A image with `CONFIG_DSA_DEV_FORCE_ID=48` (**prerequisite**); Base targeting 48 | Every message has beacon ID `48`; 500 contacts. |
 
 ### H6 – Base recovers from a beacon reset mid-transfer
@@ -132,3 +132,12 @@ need it to start connecting at boot (`hil/firmware.py` sets the option in the
 | Requirements | Bluetooth adapter |
 | Implementation | `test_h11_eco_mode_scans_in_bursts` |
 | Expected result | Eco bit (network status bit 7) set; scan error bit clear; contacts with DK B in ≥ 2 bursts (times within 2 s = one burst), bursts ≥ 17 s apart (continuous scanning: about 7 s) (finding 4). |
+
+### H12 – `finished` through the Base in every readout (slow)
+
+| | |
+|---|---|
+| Input | DK B = Base targeting DK A (`base_hil`, autostart, readout level 1); 100 × (J-Link reset of DK A without waiting for its RTT log, follow the Base UART until all 500 synthetic contacts arrived, counted across readouts because the Base may connect while DK A still fills; then up to 3 s for `Transfer complete`) |
+| Requirements | DK A, DK B with vcom; `--slow` |
+| Implementation | `test_h12_finished_through_base_in_every_readout` |
+| Expected result | Every readout that completes the 500 contacts ends with `Transfer complete. Disconnecting` on the Base UART (finding 10 seen from the production central; the Postprocessing pipeline counts a readout as complete only with that line). |

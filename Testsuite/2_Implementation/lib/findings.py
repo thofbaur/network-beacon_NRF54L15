@@ -18,7 +18,6 @@ OPEN_FINDINGS = {
     6: "Logger options without effect (B11)",
     7: "Logger crash on port loss (B9)",
     8: "Scan_New_Tags workflow (B14)",
-    10: "Last notification lost when the beacon disconnects after finished (B17)",
 }
 
 # C test cases (pytest id "<target>::<case>" of test_c) failing because of a finding

@@ -93,6 +93,12 @@ int main(void)
 
 	printk("Network base ready. Press button0 to connect at data level 3. Press button1 to stop connecting. Press button2 to connect at data level 2. Press button3 to connect at data level 1\n");
 
+	if (IS_ENABLED(CONFIG_DSA_BASE_AUTOSTART)) {
+		LOG_INF("Autostart: start scanning at data level %d",
+			CONFIG_DSA_READOUT_LEVEL);
+		(void)radio_start_scanning_with_level(CONFIG_DSA_READOUT_LEVEL);
+	}
+
 	for (;;) {
 		k_sleep(K_FOREVER);
 	}

@@ -1,4 +1,4 @@
-"""G1-G13 - hardware tests with DK A and the computer's Bluetooth adapter.
+"""G1-G14 - hardware tests with DK A and the computer's Bluetooth adapter.
 
 DK A runs the hil beacon build (Network_Beacon_nrf54 + dsa_dev.conf +
 2_Implementation/configs/hil.conf): after every reset it holds 500 synthetic contacts
@@ -8,8 +8,12 @@ reads it out over NUS like the Base. See 1_Specification/G_hil_ble.md.
 
 from __future__ import annotations
 
+import contextlib
 import random
+import re
+import threading
 import time
+from collections import Counter
 
 import pytest
 
@@ -26,12 +30,8 @@ N = synthetic.HIL_CONTACTS
 
 
 @pytest.fixture(scope="module", autouse=True)
-def quiet_dk_b(lab):
-    """DK B lies next to DK A; as a beacon (e.g. left by an H test) DK A
-    records it, and the exact counts of G2-G5 fail. The Control release
-    image advertises only on a button press."""
-    if lab.boards.dk_b is not None:
-        lab.ensure_b(firmware.control_release())
+def _quiet_dk_b(quiet_dk_b):
+    """DK A alone: see conftest.quiet_dk_b."""
 
 
 def full_readout(lab, **kwargs) -> ble.Readout:
@@ -233,6 +233,30 @@ def test_g7_reset_during_flash_write(lab, nearby):
     assert set(range(1, synthetic.FLASH_CONTACTS + 1)) <= set(timers), "current boot's contacts incomplete"
 
 
+# RTT lines that explain a short readout (finding 13).
+G8_EVENTS = re.compile(r"not acked|RAM full|changed during|Failed|failed|Discarded|Timed out")
+
+
+@contextlib.contextmanager
+def rtt_polled(dut):
+    """Read DK A's RTT log in the background while a readout runs: the
+    readout takes minutes and the RTT buffer would overflow meanwhile."""
+    stop = threading.Event()
+
+    def run():
+        while not stop.is_set():
+            dut.poll()
+            time.sleep(0.05)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
 @pytest.mark.slow
 def test_g8_flushed_contacts_survive_reset(lab, nearby):
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_flash.conf",), suffix="_flash")
@@ -244,22 +268,53 @@ def test_g8_flushed_contacts_survive_reset(lab, nearby):
         f"first boot flushed {flushed} contacts, the paced fill should flush "
         f"{synthetic.flushed_contacts(synthetic.FLASH_CONTACTS)}")
     lab.reset_a(timeout=90)  # RAM contacts are lost by design, flash ones must stay
-    time.sleep(10)
-    result = full_readout(lab, timeout=600)
-    expected = synthetic.FLASH_CONTACTS + flushed
+    lab.dut_a.collect(10)
+    with rtt_polled(lab.dut_a):
+        result = full_readout(lab, timeout=600)
+    # Boot 1 flushed `flushed` entries, its oldest ones. Real contacts of a
+    # beacon in range recorded before or during its fill are among them and
+    # take the place of synthetic ones (finding 13: a tag contact at uptime 0
+    # in the first block, so boot 1 flushed timers 1..6431 only). So timers
+    # 1..k come twice, k between `flushed` minus the real contacts left out
+    # and `flushed`, and every timer of this boot once.
     own = nearby.own(result.contacts)
-    assert len(own) == expected, (
-        f"{len(own)} contacts after reset, expected {expected} "
-        f"({flushed} flushed before the reset + {synthetic.FLASH_CONTACTS} of this boot)"
-    )
+    real = [c for c in result.contacts if nearby.is_real(c)]
+    synth = [c for c in own if synthetic.contact_is_synthetic(c)]
+    corrupted = [c for c in own if not synthetic.contact_is_synthetic(c)]
+    counts = Counter(c[1] for c in synth)
+    twice = sorted(t for t, n in counts.items() if n >= 2)
+    k = len(twice) if twice == list(range(1, len(twice) + 1)) else None
+    missing = [t for t in range(1, synthetic.FLASH_CONTACTS + 1) if t not in counts]
+    # A real contact can look synthetic (ID = timer & 0xFF): a third copy is
+    # allowed only for such timers.
+    triple = [t for t, n in counts.items() if n > 2 and (t & 0xFF) not in nearby.ids]
+    ok = (not missing and not corrupted and not triple and k is not None
+          and flushed - len(real) <= k <= flushed)
+    events = [line for line in lab.dut_a.lines if G8_EVENTS.search(line)]
+    if ok:
+        print(f"G8 ok: {len(own)} contacts, timers 1..{k} twice ({flushed} flushed, "
+              f"{len(real)} real contacts left out), events {events[:5]}")
+        return
+    # Say what is wrong, what the beacon logged, and whether a second readout
+    # delivers the missing contacts (kept but not transferred) or not.
+    second = full_readout(lab, timeout=600)
+    again = Counter(c[1] for c in nearby.own(second.contacts))
+    later = {t: again[t] for t in missing if again.get(t)}
+    pytest.fail(
+        f"{len(own)} contacts after reset ({flushed} flushed before the reset + "
+        f"{synthetic.FLASH_CONTACTS} of this boot): timers twice 1..{k} (prefix: {k is not None}), "
+        f"missing {missing[:10]}, more than twice {triple[:10]}, corrupted {corrupted[:5]}; "
+        f"left out as nearby {real[:10]}; {len(result.undecodable)} undecodable; finished {result.finished}. "
+        f"Second readout: {len(second.contacts)} records, of the missing timers delivered {later}. "
+        f"RTT events: {events[:10]}")
 
 
 @pytest.mark.ble
 def test_g9_readout_duration_and_packet_size(hil_beacon, nearby):
     result = full_readout(hil_beacon)
-    # The readout is complete when all data arrived and the beacon ended the
-    # link; the "finished" packet itself is sometimes lost (finding 10, G13).
-    assert len(nearby.own(result.contacts)) == N and result.disconnected_by_peer
+    # Complete: all data and "finished"; the computer then disconnects like
+    # the Base (B17: the beacon no longer drops the link right after it).
+    assert len(nearby.own(result.contacts)) == N and result.finished
     payload_limit = (result.mtu or 247) - 3
     oversized = [len(n) for n in result.notifications if len(n) > payload_limit]
     assert not oversized, f"notifications larger than MTU-3 ({payload_limit}): {oversized[:3]}"
@@ -333,11 +388,11 @@ G13_READOUTS = 100
 
 
 @pytest.mark.slow
-@finding(10)
 def test_g13_finished_delivered_in_every_readout(hil_beacon):
-    """The beacon disconnects right after "finished" is sent; the central
-    sometimes never gets it (about 1-3 in 40 readouts on Windows). 100
-    readouts, each after a reset (500 contacts), must all end with it."""
+    """Finding 10 (B17): the beacon disconnected right after "finished" was
+    sent, and the Windows central sometimes never got it (1-3 in 40
+    readouts). Now the central ends the link. 100 readouts, each after a
+    reset (500 contacts), must all end with it."""
     missing = []
     for i in range(G13_READOUTS):
         if i:
@@ -347,3 +402,18 @@ def test_g13_finished_delivered_in_every_readout(hil_beacon):
             missing.append((i, len(result.contacts)))
     assert not missing, (f"'finished' missing in {len(missing)} of {G13_READOUTS} readouts "
                          f"(index, contacts received): {missing[:10]}")
+
+
+G14_TIMEOUT_S = 1.0  # CONFIG_DSA_NUS_FINISH_DISCONNECT_TIMEOUT_MS
+
+
+@pytest.mark.ble
+def test_g14_beacon_disconnects_when_central_stays(hil_beacon, nearby):
+    """B17: after "finished" the beacon waits for the central to disconnect;
+    a central that stays connected is dropped after the timeout."""
+    result = full_readout(hil_beacon, close_after_finished=None)
+    assert result.finished and len(nearby.own(result.contacts)) == N
+    assert result.disconnected_by_peer, "beacon did not end the link after finished"
+    t = result.peer_disconnect_after_finished_s
+    assert t is not None and 0.7 * G14_TIMEOUT_S <= t <= G14_TIMEOUT_S + 1.0, (
+        f"beacon disconnected {t} s after finished, expected about {G14_TIMEOUT_S} s")

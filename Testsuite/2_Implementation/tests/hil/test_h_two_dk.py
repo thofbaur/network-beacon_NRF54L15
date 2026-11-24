@@ -1,4 +1,4 @@
-"""H1-H11 - hardware tests with DK A (beacon under test) and DK B in a
+"""H1-H12 - hardware tests with DK A (beacon under test) and DK B in a
 changing role: Commander (Control with UART commands), Beacon partner,
 Base, or Scan_New_Tags. See 1_Specification/H_hil_two_dk.md.
 """
@@ -156,19 +156,42 @@ def contacts_from_base(transfer) -> list[tuple[int, int, int]]:
         for line in msg.output_lines:
             if line.startswith("ID2: "):
                 parts = [p.split(": ")[1] for p in line.split(", ")]
-                out.append((int(parts[0]), int(parts[1]), -int(parts[2])))
+                out.append((int(parts[0]), int(parts[1]), int(parts[2])))  # "RSSI: -r": the sign is in the text
     return out
 
 
-def test_h5_production_chain_through_base(hil_beacon, require_base_autostart):
-    a = hil_beacon.boards.dk_a.beacon_id
-    hil_beacon.ensure_b(firmware.base_hil(a))
-    with hil_beacon.dk_b_uart(BaseLink) as base:
-        transfer = base.wait_finished(a, timeout=180)
-    problems = synthetic.check_complete(contacts_from_base(transfer), synthetic.HIL_CONTACTS)
+@pytest.fixture
+def base_chain(lab, require_base_autostart):
+    """DK A runs the hil beacon build, DK B the Base (autostart) targeting
+    it. No reset here: with the Base reading DK A the RTT log is too busy
+    for the fill line; base_readouts_after_reset() resets DK A itself."""
+    image = firmware.beacon_hil()
+    lab.ensure_a(image, erase=lab.current.get(lab.boards.dk_a.jlink_serial) != image.name)
+    lab.ensure_b(firmware.base_hil(lab.boards.dk_a.beacon_id))
+    return lab
+
+
+H5_MAX_REAL = 10  # real contacts from tags in range; more point to corruption
+
+
+def test_h5_production_chain_through_base(base_chain):
+    """The Base (autostart) may read DK A while it still fills after the
+    reset, so the 500 contacts can arrive in more than one readout; across
+    them each must arrive exactly once. Records that are not synthetic come
+    from tags in range (e.g. tag 153) and are left out, up to H5_MAX_REAL."""
+    a = base_chain.boards.dk_a.beacon_id
+    with base_chain.dk_b_uart(BaseLink) as base:
+        readouts, finished = base_readouts_after_reset(base_chain, base, a)
+    transfer = [m for readout in readouts for m in readout]
+    contacts = contacts_from_base(transfer)
+    real = [c for c in contacts if not synthetic.contact_is_synthetic(c)]
+    assert len(real) <= H5_MAX_REAL, f"{len(real)} records that are not synthetic, e.g. {real[:3]}"
+    problems = synthetic.check_complete([c for c in contacts if synthetic.contact_is_synthetic(c)],
+                                        synthetic.HIL_CONTACTS)
     assert not problems, "; ".join(problems)
+    assert finished, "no 'Transfer complete' after the readout that completed the contacts"
     lines = [line for m in transfer for line in m.output_lines]
-    assert f"Contact Count: {synthetic.HIL_CONTACTS}" in lines
+    assert any(line.startswith("Contact Count: ") for line in lines)
     assert sum(line.startswith("Self-report time:") for line in lines) == synthetic.HIL_SELF_REPORTS
 
 
@@ -301,3 +324,63 @@ def test_h11_eco_mode_scans_in_bursts(lab):
     gaps = [b - a for a, b in zip(bursts, bursts[1:])]
     # Continuous scanning would give gaps of about 7 s (scan interval).
     assert min(gaps) >= ECO_PERIOD_S - 3, f"contact times {timers}: gaps {gaps} shorter than the burst period"
+
+
+H12_READOUTS = 100
+H12_FINISHED_GRACE_S = 3.0
+
+
+def base_readouts_after_reset(lab, base, beacon_id: int, timeout: float = 180.0) -> tuple[list[list], bool]:
+    """Reset DK A (500 synthetic contacts) and follow the Base's readouts of
+    it until all synthetic contacts arrived: (the readouts up to the one
+    that completed them, each a list of Base messages; 'Transfer complete'
+    seen for that last readout). A readout starts with the beacon's Status
+    line. The Base (autostart) may connect while the beacon still fills, so
+    the contacts are counted across readouts. 'Transfer complete' may follow
+    within H12_FINISHED_GRACE_S. The reset does not wait for the RTT log: a
+    tag in range floods it ('Found target device') and the fill line gets
+    lost."""
+    base.poll()
+    base.messages.clear()
+    lab.reset_a(wait_for=None)
+
+    def readouts() -> list[list]:
+        own = [m for m in base.messages if m.beacon_id == str(beacon_id)]
+        starts = [i for i, m in enumerate(own) if any(line.startswith("Status:") for line in m.output_lines)]
+        return [own[a:b] for a, b in zip(starts, starts[1:] + [len(own)])]
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        base.poll()
+        seen: set[int] = set()
+        for k, readout in enumerate(readouts()):
+            seen |= {c[1] for c in contacts_from_base(readout) if synthetic.contact_is_synthetic(c)}
+            if len(seen) < synthetic.HIL_CONTACTS:
+                continue
+            grace = time.monotonic() + H12_FINISHED_GRACE_S
+            while True:
+                done = readouts()[: k + 1]
+                lines = [line for m in done[-1] for line in m.output_lines]
+                if "Transfer complete. Disconnecting" in lines or time.monotonic() > grace:
+                    return done, "Transfer complete. Disconnecting" in lines
+                time.sleep(0.1)
+                base.poll()
+        time.sleep(0.1)
+    raise TimeoutError(f"no complete readout of beacon {beacon_id} through the Base within {timeout}s")
+
+
+@pytest.mark.slow
+def test_h12_finished_through_base_in_every_readout(base_chain):
+    """Finding 10 seen from the Base (the production central): 100 readouts
+    of DK A, each after a reset (500 contacts), must all end with
+    'Transfer complete' on the Base UART."""
+    a = base_chain.boards.dk_a.beacon_id
+    missing = []
+    with base_chain.dk_b_uart(BaseLink) as base:
+        for i in range(H12_READOUTS):
+            readouts, finished = base_readouts_after_reset(base_chain, base, a)
+            if not finished:
+                missing.append((i, len(contacts_from_base(readouts[-1]))))
+    print(f"'Transfer complete' missing in {len(missing)} of {H12_READOUTS} readouts: {missing[:10]}")
+    assert not missing, (f"'Transfer complete' missing in {len(missing)} of {H12_READOUTS} readouts "
+                         f"(index, contacts received): {missing[:10]}")

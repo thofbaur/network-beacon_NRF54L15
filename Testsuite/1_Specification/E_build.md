@@ -72,5 +72,6 @@ definitions, passed to `west build -b <board> -d <dir> --sysbuild <app> -- …`.
 | `test_e3_release_conf_files_disable_dev_options[<symbol>]` | `CONFIG_*=` lines of `prj.conf`, `dsa.conf`, `dsa_runtime.conf`; symbols: synthetic contacts/self-reports, dev validation, eco LED indicator, PRINTK, LOG, CONSOLE, UART_CONSOLE, RTT_CONSOLE | None is `y`. |
 | `test_e3_release_build_does_not_pull_dev_conf` | `EXTRA_CONF_FILE` list in `Network_Beacon_nrf54/CMakeLists.txt` | Only `dsa.conf`, `dsa_runtime.conf`. |
 | `test_e3_no_forced_device_id_in_release_conf` | Release conf files | No `CONFIG_DSA_DEV_FORCE_ID`. |
+| `test_e3_base_release_conf_files_do_not_autostart` | `Network_Base_nrf54/prj.conf`, `dsa.conf` | No `CONFIG_DSA_BASE_AUTOSTART=y` (test only: H5, H6, H9, H12). |
 | `test_e3_release_build_config` | `<dir>/Network_Beacon_nrf54/zephyr/.config` of the release build | The symbols above not `y`; `CONFIG_BT_DEVICE_NAME="DSA"`. Skipped without `--release-build-dir`. **Fails today on `.build/west/beacon_release`: `CONFIG_PRINTK=y` (selected by `CONFIG_NCS_BOOT_BANNER`) – finding 9.** |
 | `test_e3_firmware_version_is_embedded` | `Network_Beacon_nrf54/VERSION` | Defines `VERSION_MAJOR/MINOR`, `PATCHLEVEL`. Skipped with `PREREQUISITE MISSING`. |

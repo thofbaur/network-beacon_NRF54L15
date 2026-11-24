@@ -71,16 +71,16 @@ clean checkout. Build output is regenerated in `.build/` (git-ignored).
 | D Contracts | D1 Base vs logger, D2 encoder round trip, D3 Control encoding | any OS | ✅ | every commit |
 | E Builds | E1 beacon, E2 other apps, E3 release guard | nRF Connect SDK | ✅ | every PR |
 | F DK A | F1 storage on target, F2 boot smoke, F3 drift (RTT, ms resolution; no tag on Debug out), F4 watchdog, F5 contact flush time up to a full store | DK A | ⚙️ | before release |
-| G DK A + Bluetooth | G1–G12 advertisement, readout, interruptions, resets, update, full storage, open readout | DK A + adapter | ⚙️ | before release |
-| H DK A + DK B | H1–H11 commands, eco, contacts, Base chain, scanner, concurrency, several beacons, detection rate | 2 DKs | ⚙️ | before release |
+| G DK A + Bluetooth | G1–G14 advertisement, readout, interruptions, resets, update, full storage, open readout, `finished`, end of the link | DK A + adapter | ⚙️ | before release |
+| H DK A + DK B | H1–H12 commands, eco, contacts, Base chain, scanner, concurrency, several beacons, detection rate, `finished` through the Base | 2 DKs | ⚙️ | before release |
 | I Tag | I1–I10 | tags + lab | 👤 / 👤→✅ | before deployment |
 
 ## Current state (2026-11-24)
 
-Default run: **1283 passed, 48 skipped, 7 xfailed**. The skips are hardware
+Default run: **1283 passed, 50 skipped, 7 xfailed**. The skips are hardware
 tests and missing prerequisites. The xfails are the open findings 2 and
-5–8 in the code under test (finding 10 only marks the slow G13) – see `3_Results/Findings.md` (findings 1, 3, 4 and 11
-fixed). The build matrix (E1/E2,
+5–8 in the code under test – see `3_Results/Findings.md` (findings 1, 3, 4, 10, 11 and 13
+fixed; finding 12 is open without a marked test). The build matrix (E1/E2,
 9 images) passed against NCS v3.4.2 (2026-11-23) and the F1 on-board app builds.
 
 ## Known defects and regressions
@@ -92,7 +92,7 @@ It reports as `xfailed`, so a green run means nothing new is broken.
 - New finding: add it to `Findings.md` and `OPEN_FINDINGS`, mark the failing tests.
 - A test blocked by several findings gets `@finding(1, 2, 3)`; it passes
   only when all are fixed, so remove each number with its fix.
-- Hardware tests marked today: G11 (finding 2), G13 (finding 10).
+- Hardware tests marked today: G11 (finding 2).
 - Finding fixed: the marked tests pass, pytest reports `XPASS(strict)` as a
   failure. Remove the marks in the same commit as the fix and close the finding.
 

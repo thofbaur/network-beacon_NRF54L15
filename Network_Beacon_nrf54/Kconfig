@@ -241,6 +241,15 @@ config DSA_NUS_IDLE_TIMEOUT_MS
 	default 5000
 	range 1000 600000
 
+config DSA_NUS_FINISH_DISCONNECT_TIMEOUT_MS
+	int "Wait for the central to disconnect after finished, in milliseconds"
+	default 1000
+	range 100 10000
+	help
+	  After the "finished" control packet the central ends the link (the
+	  Base 50 ms after it). The beacon disconnects itself only when the
+	  central is still connected after this time (B17).
+
 endmenu
 
 menu "DSA inactivity detection"
