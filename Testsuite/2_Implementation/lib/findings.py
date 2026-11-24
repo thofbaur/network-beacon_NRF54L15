@@ -19,7 +19,6 @@ OPEN_FINDINGS = {
     7: "Logger crash on port loss (B9)",
     8: "Scan_New_Tags workflow (B14)",
     10: "Last notification lost when the beacon disconnects after finished (B17)",
-    11: "Contact flush slows down to tens of seconds as the flash fills (B18)",
 }
 
 # C test cases (pytest id "<target>::<case>" of test_c) failing because of a finding

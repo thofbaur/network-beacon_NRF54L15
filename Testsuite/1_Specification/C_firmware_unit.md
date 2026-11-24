@@ -74,7 +74,13 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c1_partial_drop_without_sync_is_resent_after_reboot` | BATCH: 64, drop 10 (no sync), reboot | Count 64, first entry 0. |
 | `c1_full_block_drop_is_durable_without_sync` | BATCH: 2 × 64, drop 64, reboot | Count 64. |
 | `c1_lost_metadata_is_rebuilt_from_blocks` | BATCH: 3 × 64, delete record id 1 (metadata), reboot | Count 192, first entry 0. |
-| `c1_block_written_before_power_cut_is_recovered` | BATCH: 64; then `cut_power_after(1)` and append 64 (block written, metadata write lost); power on, reboot | Append returns error; after reboot count 128. |
+| `c1_append_writes_only_the_block_record` | BATCH: 64; append 64; reboot, init; reboot, init | The second append makes exactly 1 NVS write (no metadata, B18); count 128 after each reboot; init writes nothing (the rebuilt metadata stays in RAM). |
+| `c1_discard_writes_no_metadata` | SMALL: 3 blocks of 4; 1 more block; drain | The discarding append makes 1 write (the block) and no delete: the new block has the oldest block's ID, so NVS replaces it and its garbage collection does not copy it; count 12, entries 4–15. |
+| `c1_discards_since_last_metadata_survive_reboot` | SMALL: 3 blocks; drop 4 (retires block 0, saves the metadata: oldest 1, next 3); block 3 (full) and 1 (then 2) more blocks that discard; reboot, init | Count 12, storage-full reported at init, the newest 3 blocks in order (forward walk from the saved metadata). |
+| `c1_ring_wrapped_since_last_metadata_is_rescanned` | Same with 3 (then 8) more blocks: the slot after the saved metadata already holds a newer block | Same (init scans all slots). |
+| `c1_no_metadata_write_while_full` | SMALL: 3 blocks (full); drop 2, sync; reboot, init; drop 4 with the power cut after 1 write (the delete); reboot, init | Sync and init make no NVS write (B18); after the first reboot count 12, first entry 0 (the partial export is resent); the drop deletes the block and returns 0, retired; after the second reboot count 8, first entry 4. |
+| `c1_partial_export_offset_kept_across_appends` | SMALL: 2 blocks, drop 3, sync, 1 more block, reboot | Count 9, first entry 3. |
+| `c1_partial_export_offset_dropped_with_its_discarded_block` | SMALL: 3 blocks, drop 2, sync, 1 more block (discards the partly read block), reboot | Count 12, first entry 4. |
 | `c1_incompatible_format_is_cleared_and_store_usable_in_same_boot` | BATCH with version − 1: append 64; reboot with the current version | Init 0, count 0, new append works (finding 1). |
 | `c1_unmountable_partition_is_erased_once_and_mounted` | BATCH partition marked corrupt | One erase, init 0, count 0. |
 | `c1_init_failure_sets_and_recovery_clears_init_fault` | Page size 2048, then 4096 | `-ENOTSUP` + init fault + storage error bit; then cleared. |
@@ -85,6 +91,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c1_network_storage_wrapper_validates_byte_lengths` | `network_storage_append_block` with 0, 7, 10 bytes; drop 4 then 7 bytes | `-EINVAL`, `-EINVAL`, 0; count 2, then 1. |
 | `c1_power_cut_at_every_write_fixed_batch` | BATCH script: append, append, drop 10, sync, drop 54, append, drop 20, append, append, sync, drop 44 — repeated with the power cut after 0, 1, 2 … N writes, then power on + reboot | Init 0; count = drainable entries; entries uncorrupted and consecutive; first ≤ dropped; last ≥ last successfully appended. |
 | `c1_power_cut_at_every_write_contacts` | Same script on CONTACT with 100-entry blocks | Same (finding 1). |
+| `c1_power_cut_at_every_write_while_full` | SMALL script: 9 appends of 4 with drop 2 + sync after the 3rd and drop 4 after the 6th (discards before and after the metadata save) — power cut after 0, 1, 2 … N writes, then power on + reboot | Init 0; count = drainable entries ≤ 12; entries consecutive; last ≥ last successfully appended. |
 
 ---
 

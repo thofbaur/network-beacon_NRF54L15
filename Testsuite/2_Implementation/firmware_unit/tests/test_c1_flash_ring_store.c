@@ -547,17 +547,246 @@ MT_TEST(c1_lost_metadata_is_rebuilt_from_blocks)
 	MT_ASSERT_EQ(0, idx[0]);
 }
 
-MT_TEST(c1_block_written_before_power_cut_is_recovered)
+MT_TEST(c1_append_writes_only_the_block_record)
 {
+	/* B18: a block plus the metadata do not fit one NVS sector. */
 	struct flash_ring_store *s = boot(&batch_cfg);
+	int writes;
 
 	MT_ASSERT_EQ(0, append_range(s, 0, 64));
-	/* Next append: block record lands, metadata write is cut. */
-	fake_nvs_cut_power_after(1);
-	MT_ASSERT(append_range(s, 64, 64) != 0);
+	writes = fake_nvs_write_count();
+	MT_ASSERT_EQ(0, append_range(s, 64, 64));
+	MT_ASSERT_EQ(writes + 1, fake_nvs_write_count());
 	s = reboot(&batch_cfg);
 	MT_ASSERT_EQ(0, flash_ring_store_init(s));
 	MT_ASSERT_EQ(128, count_of(s));
+	/* Init keeps the rebuilt metadata in RAM: no boot writes anything. */
+	writes = fake_nvs_write_count();
+	s = reboot(&batch_cfg);
+	MT_ASSERT_EQ(0, flash_ring_store_init(s));
+	MT_ASSERT_EQ(128, count_of(s));
+	MT_ASSERT_EQ(writes, fake_nvs_write_count());
+}
+
+MT_TEST(c1_discard_writes_no_metadata)
+{
+	struct flash_ring_store *s = boot(&small_cfg);
+	uint32_t idx[32];
+	size_t n;
+	int writes;
+	int deletes;
+
+	for (uint32_t b = 0; b < SMALL_BLOCKS; b++) {
+		MT_ASSERT_EQ(0, append_range(s, b * 4, 4));
+	}
+	writes = fake_nvs_write_count();
+	deletes = fake_nvs_delete_count();
+	MT_ASSERT_EQ(0, append_range(s, 12, 4)); /* replaces block 0's slot */
+	MT_ASSERT_EQ(writes + 1, fake_nvs_write_count()); /* the block only */
+	MT_ASSERT_EQ(deletes, fake_nvs_delete_count()); /* NVS replaces block 0 */
+	MT_ASSERT_EQ(SMALL_BLOCKS * 4, count_of(s));
+	MT_ASSERT_EQ(0, drain(s, idx, 32, &n));
+	MT_ASSERT_EQ(12, n);
+	MT_ASSERT_EQ(4, idx[0]);
+	MT_ASSERT_EQ(15, idx[11]);
+}
+
+/* Metadata saved by an export (block 0 retired: oldest 1, next 3), then
+ * block 3 fills the store and `extra` more appends each discard a block,
+ * without any metadata write. While the slots after the saved metadata still
+ * hold the blocks written since (up to block_count appends), init walks
+ * forward; beyond that the ring went round and init scans all slots.
+ */
+static void discards_since_last_metadata(uint32_t extra)
+{
+	struct flash_ring_store *s = boot(&small_cfg);
+	uint32_t idx[32];
+	size_t n;
+	bool retired;
+	uint32_t blocks = SMALL_BLOCKS + 1 + extra;
+
+	for (uint32_t b = 0; b < SMALL_BLOCKS; b++) {
+		MT_ASSERT_EQ(0, append_range(s, b * 4, 4));
+	}
+	MT_ASSERT_EQ(0, flash_ring_store_drop(s, 4, &retired)); /* saves the metadata */
+	MT_ASSERT(retired);
+	for (uint32_t b = SMALL_BLOCKS; b < blocks; b++) {
+		MT_ASSERT_EQ(0, append_range(s, b * 4, 4));
+	}
+	s = reboot(&small_cfg);
+	device_set_storage_full(0xFFFFFFFFU, false);
+	MT_ASSERT_EQ(0, flash_ring_store_init(s));
+	MT_ASSERT_EQ(SMALL_BLOCKS * 4, count_of(s));
+	MT_ASSERT_MSG(small_full(), "store at capacity not reported full at boot");
+	MT_ASSERT_EQ(0, drain(s, idx, 32, &n));
+	MT_ASSERT_EQ(12, n);
+	MT_ASSERT_EQ((blocks - SMALL_BLOCKS) * 4, idx[0]); /* the newest 3 blocks */
+	MT_ASSERT_EQ(blocks * 4 - 1, idx[11]);
+}
+
+MT_TEST(c1_discards_since_last_metadata_survive_reboot)
+{
+	discards_since_last_metadata(1);
+	discards_since_last_metadata(SMALL_BLOCKS - 1);
+}
+
+MT_TEST(c1_ring_wrapped_since_last_metadata_is_rescanned)
+{
+	discards_since_last_metadata(SMALL_BLOCKS);
+	discards_since_last_metadata(2 * SMALL_BLOCKS + 2);
+}
+
+MT_TEST(c1_no_metadata_write_while_full)
+{
+	/* B18: at capacity a metadata record makes NVS copy blocks; boot and
+	 * sync keep it in RAM, the first retired block is deleted before the
+	 * metadata is saved.
+	 */
+	struct flash_ring_store *s = boot(&small_cfg);
+	uint8_t buf[SMALL_ENTRY];
+	uint16_t written;
+	bool retired;
+	int writes;
+	int deletes;
+
+	for (uint32_t b = 0; b < SMALL_BLOCKS; b++) {
+		MT_ASSERT_EQ(0, append_range(s, b * 4, 4));
+	}
+	writes = fake_nvs_write_count();
+	MT_ASSERT_EQ(0, flash_ring_store_drop(s, 2, &retired));
+	MT_ASSERT_EQ(0, flash_ring_store_sync(s));
+	MT_ASSERT_EQ(writes, fake_nvs_write_count()); /* sync deferred */
+	s = reboot(&small_cfg);
+	MT_ASSERT_EQ(0, flash_ring_store_init(s));
+	MT_ASSERT_EQ(writes, fake_nvs_write_count()); /* boot does not save */
+	MT_ASSERT_EQ(12, count_of(s));
+	MT_ASSERT_EQ(0, flash_ring_store_peek(s, buf, sizeof(buf), &written));
+	MT_ASSERT_EQ(0, entry_index(buf, SMALL_ENTRY)); /* partial export resent */
+
+	/* Retire block 0 with the power cut after the delete. */
+	deletes = fake_nvs_delete_count();
+	fake_nvs_cut_power_after(1);
+	MT_ASSERT_EQ(0, flash_ring_store_drop(s, 4, &retired));
+	MT_ASSERT(retired);
+	MT_ASSERT_EQ(deletes + 1, fake_nvs_delete_count());
+	s = reboot(&small_cfg);
+	MT_ASSERT_EQ(0, flash_ring_store_init(s));
+	MT_ASSERT_EQ(8, count_of(s));
+	MT_ASSERT_EQ(0, flash_ring_store_peek(s, buf, sizeof(buf), &written));
+	MT_ASSERT_EQ(4, entry_index(buf, SMALL_ENTRY));
+}
+
+MT_TEST(c1_partial_export_offset_kept_across_appends)
+{
+	struct flash_ring_store *s = boot(&small_cfg);
+	uint8_t buf[SMALL_ENTRY];
+	uint16_t written;
+	bool retired;
+
+	MT_ASSERT_EQ(0, append_range(s, 0, 4));
+	MT_ASSERT_EQ(0, append_range(s, 4, 4));
+	MT_ASSERT_EQ(0, flash_ring_store_drop(s, 3, &retired));
+	MT_ASSERT_EQ(0, flash_ring_store_sync(s));
+	MT_ASSERT_EQ(0, append_range(s, 8, 4)); /* no metadata write */
+	s = reboot(&small_cfg);
+	MT_ASSERT_EQ(0, flash_ring_store_init(s));
+	MT_ASSERT_EQ(9, count_of(s));
+	MT_ASSERT_EQ(0, flash_ring_store_peek(s, buf, sizeof(buf), &written));
+	MT_ASSERT_EQ(3, entry_index(buf, SMALL_ENTRY));
+}
+
+MT_TEST(c1_partial_export_offset_dropped_with_its_discarded_block)
+{
+	struct flash_ring_store *s = boot(&small_cfg);
+	uint32_t idx[32];
+	size_t n;
+	bool retired;
+
+	for (uint32_t b = 0; b < SMALL_BLOCKS; b++) {
+		MT_ASSERT_EQ(0, append_range(s, b * 4, 4));
+	}
+	MT_ASSERT_EQ(0, flash_ring_store_drop(s, 2, &retired));
+	MT_ASSERT_EQ(0, flash_ring_store_sync(s));
+	MT_ASSERT_EQ(0, append_range(s, 12, 4)); /* discards the partly read block 0 */
+	s = reboot(&small_cfg);
+	MT_ASSERT_EQ(0, flash_ring_store_init(s));
+	MT_ASSERT_EQ(12, count_of(s));
+	MT_ASSERT_EQ(0, drain(s, idx, 32, &n));
+	MT_ASSERT_EQ(12, n);
+	MT_ASSERT_EQ(4, idx[0]);
+}
+
+MT_TEST(c1_power_cut_at_every_write_while_full)
+{
+	/* Fill, partial export + sync, overfill (discards), retire a block,
+	 * overfill again; power cut after every NVS write or delete. After the
+	 * reboot the ring must be contiguous, at most at capacity, and hold the
+	 * last successful append.
+	 */
+	int total_ops = -1;
+
+	for (int cut = 0;; cut++) {
+		struct flash_ring_store *s;
+		uint32_t appended_ok_end = 0;
+		uint32_t next = 0;
+		uint32_t idx[64];
+		bool retired;
+		size_t n;
+		int ops_before;
+
+		fake_nvs_reset_all();
+		device_set_storage_fault(0xFFFFFFFFU, false);
+		s = boot(&small_cfg);
+		ops_before = fake_nvs_write_count() + fake_nvs_delete_count();
+		if (total_ops >= 0) {
+			fake_nvs_cut_power_after(cut);
+		}
+		for (int i = 0; i < 9; i++) {
+			if (append_range(s, next, 4) == 0) {
+				appended_ok_end = next + 4;
+			}
+			next += 4;
+			if (i == 2) {
+				(void)flash_ring_store_drop(s, 2, &retired);
+				(void)flash_ring_store_sync(s);
+			}
+			if (i == 5) {
+				(void)flash_ring_store_drop(s, 4, &retired);
+			}
+		}
+		if (total_ops < 0) {
+			total_ops = fake_nvs_write_count() + fake_nvs_delete_count() -
+				    ops_before;
+			continue;
+		}
+
+		s = reboot(&small_cfg);
+		MT_ASSERT_MSG(flash_ring_store_init(s) == 0,
+			      "cut after %d writes: init failed", cut);
+		{
+			uint32_t count = count_of(s);
+			int err = drain(s, idx, 64, &n);
+
+			MT_ASSERT_MSG(err == 0, "cut after %d writes: drain error %d", cut, err);
+			MT_ASSERT_MSG(count == n, "cut after %d writes: count %u but %u drainable",
+				      cut, (unsigned int)count, (unsigned int)n);
+			MT_ASSERT_MSG(n <= SMALL_BLOCKS * 4, "cut after %d writes: %u entries",
+				      cut, (unsigned int)n);
+		}
+		for (size_t i = 1; i < n; i++) {
+			MT_ASSERT_MSG(idx[i] == idx[i - 1] + 1,
+				      "cut after %d writes: gap/reorder at %u", cut,
+				      (unsigned int)i);
+		}
+		if (appended_ok_end > 0) {
+			MT_ASSERT_MSG(n > 0 && idx[n - 1] + 1 >= appended_ok_end,
+				      "cut after %d writes: last append lost (appended %u)",
+				      cut, (unsigned int)appended_ok_end);
+		}
+		if (cut > total_ops + 1) {
+			break;
+		}
+	}
 }
 
 MT_TEST(c1_incompatible_format_is_cleared_and_store_usable_in_same_boot)
@@ -858,7 +1087,14 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c1_partial_drop_without_sync_is_resent_after_reboot),
 	MT_CASE(c1_full_block_drop_is_durable_without_sync),
 	MT_CASE(c1_lost_metadata_is_rebuilt_from_blocks),
-	MT_CASE(c1_block_written_before_power_cut_is_recovered),
+	MT_CASE(c1_append_writes_only_the_block_record),
+	MT_CASE(c1_discard_writes_no_metadata),
+	MT_CASE(c1_discards_since_last_metadata_survive_reboot),
+	MT_CASE(c1_ring_wrapped_since_last_metadata_is_rescanned),
+	MT_CASE(c1_no_metadata_write_while_full),
+	MT_CASE(c1_partial_export_offset_kept_across_appends),
+	MT_CASE(c1_partial_export_offset_dropped_with_its_discarded_block),
+	MT_CASE(c1_power_cut_at_every_write_while_full),
 	MT_CASE(c1_incompatible_format_is_cleared_and_store_usable_in_same_boot),
 	MT_CASE(c1_unmountable_partition_is_erased_once_and_mounted),
 	MT_CASE(c1_init_failure_sets_and_recovery_clears_init_fault),

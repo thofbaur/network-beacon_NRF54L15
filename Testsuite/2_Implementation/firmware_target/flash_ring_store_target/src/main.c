@@ -197,18 +197,108 @@ ZTEST(flash_ring_store_target, test_f1_full_store_discards_oldest_block)
 	zassert_equal(count_of(s), batch_cfg.block_count * 16U);
 }
 
+/* F5 (B18): every append of the production contact store is timed and
+ * logged ("F5 append <n> <ms> ms", "F5 init <ms> ms"); the computer checks
+ * the times (test_f_dk_a.py). The limit is not asserted here, so F1 stays
+ * independent of finding 11.
+ */
+#define F5_DISCARDS 50
+
+static void timed_append(struct flash_ring_store *s, uint32_t n)
+{
+	int64_t start = k_uptime_get();
+
+	zassert_ok(append(s, n * CONTACT_CAPACITY, CONTACT_CAPACITY), "block %u", n);
+	printk("F5 append %u %lld ms\n", n, k_uptime_get() - start);
+}
+
 ZTEST(flash_ring_store_target, test_f1_full_production_contact_capacity)
 {
 	struct flash_ring_store *s = boot(&contact_cfg);
+	bool retired;
+	int64_t start;
 
 	for (uint32_t b = 0; b < CONTACT_BLOCKS; b++) {
-		zassert_ok(append(s, b * CONTACT_CAPACITY, CONTACT_CAPACITY), "block %u", b);
+		timed_append(s, b);
 	}
 	zassert_equal(count_of(s), CONTACT_BLOCKS * CONTACT_CAPACITY);
 	zassert_equal(full, 0, "storage-full set before anything was discarded");
-	zassert_ok(append(s, 0, 1)); /* discards the oldest block */
-	zassert_equal(count_of(s), (CONTACT_BLOCKS - 1) * CONTACT_CAPACITY + 1);
+	for (uint32_t b = CONTACT_BLOCKS; b < CONTACT_BLOCKS + F5_DISCARDS; b++) {
+		timed_append(s, b); /* each discards the oldest block */
+	}
+	zassert_equal(count_of(s), CONTACT_BLOCKS * CONTACT_CAPACITY);
 	zassert_equal(full, BIT(0), "oldest block discarded, storage-full not set");
+
+	/* Reboot with the store at capacity: init reports it full again. */
+	full = 0;
+	s = boot(&contact_cfg);
+	start = k_uptime_get();
+	zassert_ok(flash_ring_store_init(s));
+	printk("F5 init %lld ms\n", k_uptime_get() - start);
+	zassert_equal(count_of(s), CONTACT_BLOCKS * CONTACT_CAPACITY);
+	zassert_equal(full, BIT(0), "store at capacity, storage-full not set at init");
+
+	/* An export of the full store retires its first block (delete, then
+	 * the metadata write).
+	 */
+	start = k_uptime_get();
+	zassert_ok(flash_ring_store_drop(s, CONTACT_CAPACITY, &retired));
+	printk("F5 drop %lld ms\n", k_uptime_get() - start);
+	zassert_true(retired);
+	zassert_equal(count_of(s), (CONTACT_BLOCKS - 1) * CONTACT_CAPACITY);
+	zassert_ok(append(s, 0, 1)); /* full again, nothing discarded */
+	zassert_equal(count_of(s), (CONTACT_BLOCKS - 1) * CONTACT_CAPACITY + 1);
+	zassert_ok(append(s, 0, 1)); /* a partial block discards as well */
+	zassert_equal(count_of(s), (CONTACT_BLOCKS - 2) * CONTACT_CAPACITY + 2);
+}
+
+/* F5 (B18) as in the field: reboots between fills (G11: 53 blocks per boot,
+ * no readout), then an export that stops after 100 blocks and a refill.
+ * Every append is logged as "F5 cycle <n> <ms> ms".
+ */
+#define F5_BOOTS 5
+#define F5_BLOCKS_PER_BOOT 53
+#define F5_EXPORTED 100
+#define F5_REFILL 150
+
+static void timed_cycle_append(struct flash_ring_store *s, uint32_t *n)
+{
+	int64_t start = k_uptime_get();
+
+	zassert_ok(append(s, *n * CONTACT_CAPACITY, CONTACT_CAPACITY), "cycle block %u", *n);
+	printk("F5 cycle %u %lld ms\n", *n, k_uptime_get() - start);
+	(*n)++;
+}
+
+ZTEST(flash_ring_store_target, test_f1_contact_reboots_and_partial_export)
+{
+	struct flash_ring_store *s = boot(&contact_cfg);
+	uint32_t n = 0;
+	bool retired;
+
+	for (int b = 0; b < F5_BOOTS; b++) {
+		for (int i = 0; i < F5_BLOCKS_PER_BOOT; i++) {
+			timed_cycle_append(s, &n);
+		}
+		s = boot(&contact_cfg);
+		zassert_ok(flash_ring_store_init(s));
+	}
+	zassert_equal(count_of(s), CONTACT_BLOCKS * CONTACT_CAPACITY);
+	zassert_equal(full, BIT(0), "265 blocks written, storage-full not set");
+
+	for (int i = 0; i < F5_EXPORTED; i++) {
+		zassert_ok(flash_ring_store_drop(s, CONTACT_CAPACITY, &retired));
+		zassert_true(retired);
+	}
+	zassert_ok(flash_ring_store_sync(s));
+	zassert_equal(count_of(s), (CONTACT_BLOCKS - F5_EXPORTED) * CONTACT_CAPACITY);
+	for (int i = 0; i < F5_REFILL; i++) {
+		timed_cycle_append(s, &n);
+	}
+	zassert_equal(count_of(s), CONTACT_BLOCKS * CONTACT_CAPACITY);
+	s = boot(&contact_cfg);
+	zassert_ok(flash_ring_store_init(s));
+	zassert_equal(count_of(s), CONTACT_BLOCKS * CONTACT_CAPACITY);
 }
 
 ZTEST_SUITE(flash_ring_store_target, NULL, NULL, before, NULL, NULL);

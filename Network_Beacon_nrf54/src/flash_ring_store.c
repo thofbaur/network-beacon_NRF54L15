@@ -66,6 +66,31 @@ static int save_meta(struct flash_ring_store *store)
 	return 0;
 }
 
+/* B18: a metadata record does not fit the NVS sector of a block, so each
+ * save outside an export opens a sector of its own. Such sectors sit in the
+ * NVS ring between unread blocks; once the ring is full the garbage
+ * collection copies valid blocks until it reaches one of them (a boot save
+ * per boot: copies from block 237 of 239 on DK A). With the store at
+ * capacity every sector holds a valid block and one small record makes NVS
+ * copy every block (9 s). The metadata is therefore written only by an
+ * export (flash_ring_store_drop() deletes the retired block first, so the
+ * sector reclaimed for the record is stale) and by sync below capacity.
+ * Boot rebuilds it from the blocks and keeps it in RAM.
+ */
+static int keep_meta_in_ram(struct flash_ring_store *store)
+{
+	store->meta_dirty = true;
+	return 0;
+}
+
+static int save_meta_unless_full(struct flash_ring_store *store)
+{
+	if (store->meta.pending_blocks >= store->cfg->block_count) {
+		return keep_meta_in_ram(store);
+	}
+	return save_meta(store);
+}
+
 static int reset_storage(struct flash_ring_store *store)
 {
 	int err = nvs_clear(&store->fs);
@@ -194,42 +219,147 @@ static int recover_meta_from_blocks(struct flash_ring_store *store)
 
 	printk("Recovered %u %s NVM block(s), %u entrie(s)\n", pending_blocks,
 	       store->cfg->domain_name, (unsigned int)pending_entries);
-	return save_meta(store);
+	return keep_meta_in_ram(store);
 }
 
-static int recover_uncommitted_blocks(struct flash_ring_store *store)
+/* Loads block `sequence`; a missing slot or one holding another sequence is
+ * an expected end of the ring here, not a read fault: -ENOENT, or -EAGAIN
+ * when the slot already holds a newer block (more than block_count appends
+ * since the metadata was saved).
+ */
+static int probe_block(struct flash_ring_store *store, uint32_t sequence)
 {
-	bool recovered = false;
+	int err = load_block(store, sequence);
+
+	if (err == -EINVAL) {
+		const struct flash_ring_store_block_header *header =
+			block_header(store);
+
+		device_set_storage_fault(store->cfg->storage_fault_read, false);
+		if (header->magic == store->cfg->magic &&
+		    header->version == store->cfg->version &&
+		    (int32_t)(header->sequence - sequence) > 0) {
+			return -EAGAIN;
+		}
+		return -ENOENT;
+	}
+	if (err == -ENOENT) {
+		device_set_storage_fault(store->cfg->storage_fault_read, false);
+	}
+	return err;
+}
+
+/* The metadata record is written only when an export retires a block or
+ * syncs its progress (B18): appends and discards since then exist only as
+ * block records. Starting from the saved metadata, walk forward over the
+ * blocks written since, then move the oldest block up past those the
+ * discards replaced. The partial-export offset stays valid only while its
+ * block is still the oldest.
+ */
+static int recover_blocks_since_meta(struct flash_ring_store *store)
+{
+	const struct flash_ring_store_meta saved = store->meta;
+	struct flash_ring_store_meta *meta = &store->meta;
+	uint32_t written = 0;
+	uint32_t written_entries = 0;
+	bool recount = false;
 	int err;
 
-	while (store->meta.pending_blocks < store->cfg->block_count) {
-		err = load_block(store, store->meta.next_seq);
-		if (err == -ENOENT || err == -EINVAL) {
-			device_set_storage_fault(store->cfg->storage_fault_read,
-						 false);
-			break;
+	if (meta->pending_blocks == 0) {
+		meta->oldest_seq = meta->next_seq;
+	}
+
+	/* A slot is reused every block_count sequences, so the walk ends at
+	 * the latest after block_count + 1 probes.
+	 */
+	while (written <= store->cfg->block_count) {
+		err = probe_block(store, meta->next_seq);
+		if (err == -ENOENT) {
+			/* An export deletes a retired block before it saves the
+			 * metadata: after a power cut in between, that block's
+			 * slot is empty although newer blocks follow.
+			 */
+			err = probe_block(store, meta->next_seq + 1U);
+			if (err == 0) {
+				meta->next_seq++;
+				written++;
+				recount = true;
+			} else if (err == -ENOENT) {
+				break;
+			}
+		}
+		if (err == -EAGAIN) {
+			/* The ring went round since the metadata was saved:
+			 * every block it knew is gone, find the newest by
+			 * scanning all slots.
+			 */
+			printk("%s NVM ring wrapped since the last metadata save; "
+			       "scanning all blocks\n", store->cfg->domain_name);
+			return recover_meta_from_blocks(store);
 		}
 		if (err) {
 			return err;
 		}
-
-		if (store->meta.pending_blocks == 0) {
-			store->meta.oldest_seq = store->meta.next_seq;
-			store->meta.oldest_offset = 0;
-		}
-		store->meta.next_seq++;
-		store->meta.pending_blocks++;
-		store->meta.pending_entries += block_header(store)->entry_count;
-		recovered = true;
+		written_entries += block_header(store)->entry_count;
+		meta->next_seq++;
+		written++;
 	}
 
-	if (!recovered) {
+	if (meta->next_seq - meta->oldest_seq > store->cfg->block_count) {
+		meta->oldest_seq = meta->next_seq - store->cfg->block_count;
+	}
+
+	recount = recount || meta->oldest_seq != saved.oldest_seq;
+	if (!recount && meta->oldest_seq != meta->next_seq) {
+		/* An export deletes the oldest block before it saves the
+		 * metadata (power cut in between).
+		 */
+		err = probe_block(store, meta->oldest_seq);
+		if (err == -ENOENT || err == -EAGAIN) {
+			recount = true;
+		} else if (err) {
+			return err;
+		}
+	}
+
+	if (!recount) {
+		meta->pending_entries = saved.pending_entries + written_entries;
+	} else {
+		/* Blocks were discarded: count the remaining ones again. A
+		 * missing block (power cut, damage) cuts off everything older,
+		 * the ring stays contiguous.
+		 */
+		meta->oldest_offset = 0;
+		meta->pending_entries = 0;
+		for (uint32_t seq = meta->oldest_seq; seq != meta->next_seq; seq++) {
+			err = probe_block(store, seq);
+			if (err == -ENOENT || err == -EAGAIN) {
+				meta->oldest_seq = seq + 1U;
+				meta->pending_entries = 0;
+				continue;
+			}
+			if (err) {
+				return err;
+			}
+			meta->pending_entries += block_header(store)->entry_count;
+		}
+	}
+	meta->pending_blocks = (uint16_t)(meta->next_seq - meta->oldest_seq);
+	if (meta->pending_blocks == 0) {
+		meta->oldest_seq = meta->next_seq;
+		meta->oldest_offset = 0;
+		meta->pending_entries = 0;
+	}
+
+	if (memcmp(&saved, meta, sizeof(saved)) == 0) {
 		return 0;
 	}
 
-	printk("Recovered uncommitted %s NVM block(s); %u entrie(s) pending\n",
-	       store->cfg->domain_name, (unsigned int)store->meta.pending_entries);
-	return save_meta(store);
+	printk("Recovered %u %s NVM block(s) written since the last metadata "
+	       "save; %u entrie(s) pending\n",
+	       (unsigned int)written, store->cfg->domain_name,
+	       (unsigned int)meta->pending_entries);
+	return keep_meta_in_ram(store);
 }
 
 int flash_ring_store_init(struct flash_ring_store *store)
@@ -311,7 +441,7 @@ int flash_ring_store_init(struct flash_ring_store *store)
 	}
 
 	if (!err) {
-		err = recover_uncommitted_blocks(store);
+		err = recover_blocks_since_meta(store);
 	}
 
 	if (!err) {
@@ -333,11 +463,16 @@ out:
 	return err;
 }
 
+/* Called with the store at capacity: the next block's slot is the oldest
+ * block's (sequence + block_count), so the append that follows replaces it.
+ * Nothing is written here (B18): when NVS reclaims the oldest block's sector
+ * for that append, its garbage collection skips the block because the
+ * pending write has the same ID. A reboot before the append finds the
+ * oldest block still in place.
+ */
 static int discard_oldest_block(struct flash_ring_store *store)
 {
-	struct flash_ring_store_meta previous_meta;
 	uint32_t discarded_entries;
-	uint32_t retired_sequence;
 	int err;
 
 	if (store->meta.pending_blocks == 0) {
@@ -349,8 +484,6 @@ static int discard_oldest_block(struct flash_ring_store *store)
 		return err;
 	}
 
-	previous_meta = store->meta;
-	retired_sequence = store->meta.oldest_seq;
 	discarded_entries = block_header(store)->entry_count -
 			    store->meta.oldest_offset;
 	store->meta.oldest_seq++;
@@ -362,35 +495,21 @@ static int discard_oldest_block(struct flash_ring_store *store)
 		store->meta.oldest_seq = store->meta.next_seq;
 	}
 
-	err = save_meta(store);
-	if (err) {
-		store->meta = previous_meta;
-		return err;
-	}
-
 	/* The entries are gone from here on: report the loss (B2). */
 	printk("Discarded %u %s entries (storage full)\n",
 	       (unsigned int)discarded_entries, store->cfg->domain_name);
 	set_storage_full(store, true);
-
-	err = nvs_delete(&store->fs, block_id(store, retired_sequence));
-	if (err && err != -ENOENT) {
-		printk("Failed to delete overwritten %s block %u (err %d)\n",
-		       store->cfg->domain_name, (unsigned int)retired_sequence,
-		       err);
-		device_set_storage_fault(store->cfg->storage_fault_delete, true);
-		return 0;
-	}
-
-	device_set_storage_fault(store->cfg->storage_fault_delete, false);
 	return 0;
 }
 
+/* One NVS write per append: the block record only. The metadata record is
+ * not updated (B18: block + metadata do not fit one 4 KiB sector, every
+ * append used two and NVS garbage collection copied the valid blocks near
+ * full); init rebuilds the ring from the blocks written since.
+ */
 int flash_ring_store_append(struct flash_ring_store *store,
 			    const uint8_t *entries, uint16_t entry_count)
 {
-	struct flash_ring_store_meta previous_meta;
-	bool previous_meta_dirty;
 	uint32_t sequence;
 	ssize_t written;
 	int err;
@@ -416,8 +535,6 @@ int flash_ring_store_append(struct flash_ring_store *store,
 		}
 	}
 
-	previous_meta = store->meta;
-	previous_meta_dirty = store->meta_dirty;
 	sequence = store->meta.next_seq;
 	memset(store->block_cache, 0, store->block_cache_size);
 	block_header(store)->magic = store->cfg->magic;
@@ -445,12 +562,6 @@ int flash_ring_store_append(struct flash_ring_store *store,
 	store->meta.next_seq++;
 	store->meta.pending_blocks++;
 	store->meta.pending_entries += entry_count;
-
-	err = save_meta(store);
-	if (err) {
-		store->meta = previous_meta;
-		store->meta_dirty = previous_meta_dirty;
-	}
 out:
 	device_set_storage_fault(store->cfg->storage_fault_write, err != 0);
 	k_mutex_unlock(store->lock);
@@ -504,8 +615,6 @@ int flash_ring_store_peek(struct flash_ring_store *store, uint8_t *buffer,
 int flash_ring_store_drop(struct flash_ring_store *store,
 			  uint16_t entry_count, bool *block_retired)
 {
-	struct flash_ring_store_meta previous_meta;
-	bool previous_meta_dirty;
 	uint16_t remaining;
 	uint32_t retired_sequence;
 	int err;
@@ -540,8 +649,6 @@ int flash_ring_store_drop(struct flash_ring_store *store,
 		goto out;
 	}
 
-	previous_meta = store->meta;
-	previous_meta_dirty = store->meta_dirty;
 	store->meta.pending_entries -= entry_count;
 	if (entry_count == remaining) {
 		retired_sequence = store->meta.oldest_seq;
@@ -552,14 +659,6 @@ int flash_ring_store_drop(struct flash_ring_store *store,
 			store->meta.oldest_seq = store->meta.next_seq;
 		}
 		store->meta_dirty = true;
-
-		/* Commit the new queue head before deleting a retired block. */
-		err = save_meta(store);
-		if (err) {
-			store->meta = previous_meta;
-			store->meta_dirty = previous_meta_dirty;
-			goto out;
-		}
 	} else {
 		store->meta.oldest_offset += entry_count;
 		retired_sequence = UINT32_MAX;
@@ -567,6 +666,12 @@ int flash_ring_store_drop(struct flash_ring_store *store,
 	}
 
 	if (retired_sequence != UINT32_MAX) {
+		/* Delete first, then commit the new queue head (B18): with the
+		 * store full the metadata needs a new NVS sector, and the
+		 * sector NVS reclaims for it holds the oldest block, which must
+		 * already be stale or it is copied. A reboot in between finds
+		 * the oldest block gone and rebuilds the head from the blocks.
+		 */
 		err = nvs_delete(&store->fs, block_id(store, retired_sequence));
 		if (err && err != -ENOENT) {
 			printk("Failed to delete retired %s block %u (err %d)\n",
@@ -578,7 +683,10 @@ int flash_ring_store_drop(struct flash_ring_store *store,
 			device_set_storage_fault(store->cfg->storage_fault_delete,
 						 false);
 		}
-		/* Metadata is already committed; deletion is cleanup only. */
+		/* A failed metadata write leaves it dirty (meta fault set):
+		 * the next sync retries, a reboot rebuilds the head.
+		 */
+		(void)save_meta(store);
 		*block_retired = true;
 		err = 0;
 		if (store->meta.pending_blocks == 0) {
@@ -602,7 +710,7 @@ int flash_ring_store_sync(struct flash_ring_store *store)
 
 	k_mutex_lock(store->lock, K_FOREVER);
 	if (store->meta_dirty) {
-		err = save_meta(store);
+		err = save_meta_unless_full(store);
 	} else {
 		err = 0;
 	}

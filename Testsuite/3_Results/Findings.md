@@ -10,7 +10,7 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 |---|---|---|---|---|---|
 | 1 | High | Stored contacts are wiped on every reboot (details below) | C1 `contacts_survive_reboot`, `incompatible_format_is_cleared_and_store_usable_in_same_boot`, `power_cut_at_every_write_contacts`; C3 `contacts_in_flash_survive_boot`, `saved_parameters_loaded_when_contacts_pending_at_boot`; hardware: F1, G7, G8, G10, G11, I6 | 2026-10-02 | Fixed (commit "Fix B1: contact flash survives a reboot", 2026-11-22; host, F1/G7/G8/G10 on DK A, I6 on tag 153) |
 | 2 | Medium | Data levels 5–7 are never advertised | C3 `data_level_5_reported_above_100000_contacts`; G11 | 2026-10-02 | Open |
-| 3 | Medium | The storage-full bit is never set | C3 `storage_full_bit_set_when_contacts_are_discarded`, C4 `self_report_storage_full_is_signalled`; G11 | 2026-10-02 | Fixed (commit "Fix B2: storage-full bit set when flash data is discarded", 2026-11-23; host, F1 on DK A; G11 cannot reach the discard yet, finding 11) |
+| 3 | Medium | The storage-full bit is never set | C3 `storage_full_bit_set_when_contacts_are_discarded`, C4 `self_report_storage_full_is_signalled`; G11 | 2026-10-02 | Fixed (commit "Fix B2: storage-full bit set when flash data is discarded", 2026-11-23; host, F1 on DK A; G11 shows the bit on DK A since the B18 fix, 2026-11-24) |
 | 4 | High | Manual eco mode stops scanning for good (details below) | C9 `manual_eco_mode_keeps_periodic_scan_bursts`, `manual_eco_mode_can_be_left_by_command`, `saved_eco_mode_scans_in_bursts_after_boot`, `eco_led_and_status_bit_same_for_both_triggers`, `motion_override_ends_inside_manual_eco_keeps_bursts`, `eco_burst_start_failure_sets_scan_error`; C10 `led_command_during_eco_does_not_restart_blinking`, `firework_stop_during_eco_keeps_status_led_off`; hardware: H11, H2 | 2026-10-02 | Fixed (commit "Fix B3: manual eco mode behaves like automatic eco", 2026-11-22; host, E1/E2, quick hardware suite and H11 on DK A, leaving by command checked once, automatic eco on tag 153; H2 waits for Q7) |
 | 5 | Low | Logger drops `DSA_NUS_FLAG_VOLTAGE` packets | B1 `voltage_package_is_decoded`, D1 `voltage_flag_decoded_by_both` | 2026-10-02 | Open |
 | 6 | Low | Logger `--exclude` / `--omit-*` options have no effect | B3 `exclude_option_omits_matching_lines` | 2026-10-02 | Open |
@@ -18,7 +18,7 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 | 8 | Low | Scan_New_Tags workflow gap and outdated HowTo | A3 `read_tags_csv_is_accepted_by_generate_ids`, `howto_matches_generate_ids_cli`; H7 works around it | 2026-10-02 | Open |
 | 9 | Low | Release build still contains printk | E3 `release_build_config` with `--release-build-dir .build/west/beacon_release` | 2026-10-02 | Open |
 | 10 | Medium | Last notification (`finished`) sometimes lost because the beacon disconnects right after it (details below) | G13 | 2026-11-22 | Open |
-| 11 | High | Contact flush slows down to tens of seconds as the flash fills (details below) | G11 | 2026-11-23 | Open |
+| 11 | High | Contact flush slows down to tens of seconds as the flash fills (details below) | C1 `append_writes_only_the_block_record`, `no_metadata_write_while_full`, `power_cut_at_every_write_while_full`; F5; G11 | 2026-11-23 | Fixed (commit "Fix B18", 2026-11-24; host, F1/F5 and G on DK A; one compaction per partial export remains, see below) |
 
 ## Details
 
@@ -244,4 +244,33 @@ and a flush runs are dropped. Fix direction: no metadata write per append
 (the blocks carry their own headers, `recover_uncommitted_blocks()` already
 rebuilds the count), or a block size that leaves room for the metadata in
 the same sector, and slack sectors for the garbage collection; check
-`CONFIG_NVS_LOOKUP_CACHE`. G11 is marked with this finding.
+`CONFIG_NVS_LOOKUP_CACHE`. G11 was marked with this finding.
+
+Confirmed on the store alone with F5 (2026-11-24, DK A, F1 target app, one
+`flash_ring_store_append()` of 804 contacts per block, nothing else running):
+
+| Blocks | Append max / mean |
+|---|---|
+| 0–119 | 38 / 34 ms |
+| 120–159 | 131 / 127 ms |
+| 160–199 | 315 / 218 ms |
+| 200–238 | 10.9 s / 1.7 s |
+| 239–243 (each discards the oldest) | 10.9 / 10.9 s |
+
+The step at block 120 fits two sectors per append in 241 sectors. Init with
+the store at capacity takes 3 ms.
+
+Fix (2026-11-24, "Fix B18"): the metadata is written only by an export (no
+write per append or discard, none at boot, none by sync at capacity); init
+rebuilds the ring from the blocks written since the last metadata save; an
+export deletes a retired block before it writes the metadata. Any small
+record outside the block sectors makes NVS copy the unread blocks older than
+it once the sector ring comes round (with the store full every block: 9 s for
+a metadata save at boot; one save per boot made the G11 fill copy from block
+237 on). F5 after the fix (DK A): appends 29–31 ms up to full, 49 ms per
+discard (the reclaimed sector is erased), 5 boots × 53 blocks max 54 ms, init
+with the store full and the ring gone round since the last metadata save
+469 ms, first retired block of the full store 22 ms. Remaining and inherent
+to NVS: after an export that leaves blocks unread, the refill copies those
+blocks once (3 appends, 11 s for 139 blocks), then fast again; F5 allows
+this once.
