@@ -27,6 +27,8 @@ ipch/
 _build/
 
 build*/
+# ... but not the test suite's E tests (build checks)
+!Testsuite/2_Implementation/tests/build/
 
 # Python
 __pycache__/
