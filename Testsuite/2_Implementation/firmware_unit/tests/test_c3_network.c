@@ -428,11 +428,20 @@ MT_TEST(c3_data_level_5_reported_above_100000_contacts)
 	fill(0, DATA_LEVEL_5 + 1);
 	MT_ASSERT_EQ(DATA_LEVEL_5 + 1, contacts());
 	MT_ASSERT_MSG(data_level() == 5,
-		      "data level is %u for %u contacts: the count is clamped to "
-		      "UINT16_MAX (65535) before contact_status_from_count(), so "
-		      "levels 5-7 (100000/150000/210000) can never be advertised",
+		      "data level is %u for %u contacts: is the count clamped to "
+		      "UINT16_MAX again (B4)?",
 		      device_get_network_status() & DATA_LEVEL_MASK,
 		      (unsigned int)contacts());
+}
+
+MT_TEST(c3_data_levels_6_and_7_reported)
+{
+	MT_ASSERT_EQ(0, network_init());
+	fill(0, DATA_LEVEL_6 + 1);
+	MT_ASSERT_EQ(6, data_level());
+	fill(DATA_LEVEL_6 + 1, DATA_LEVEL_7 - DATA_LEVEL_6);
+	MT_ASSERT_EQ(DATA_LEVEL_7 + 1, contacts());
+	MT_ASSERT_EQ(7, data_level());
 }
 
 MT_TEST(c3_capacity_allows_data_level_7)
@@ -551,6 +560,7 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c3_contact_dropped_when_ram_full_during_export),
 	MT_CASE(c3_data_level_thresholds_up_to_level_4),
 	MT_CASE(c3_data_level_5_reported_above_100000_contacts),
+	MT_CASE(c3_data_levels_6_and_7_reported),
 	MT_CASE(c3_capacity_allows_data_level_7),
 	MT_CASE(c3_export_drain_lowers_data_level),
 	MT_CASE(c3_storage_full_bit_set_when_contacts_are_discarded),

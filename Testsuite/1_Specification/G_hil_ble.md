@@ -20,7 +20,8 @@ switched on in range, next to its synthetic ones. The counting tests
 (G2–G5, G7–G9, G11, G12) leave out records that are not synthetic **and**
 come from an ID seen advertising (`ble.nearby_beacon_ids`; DK B's ID from
 `boards.toml` is always known, an unknown ID triggers one 6 s rescan).
-At most 10 such records per readout; the synthetic contacts must still
+At most 10 such records per readout (G11, which records for about 11 min:
+10 + 2 per minute); the synthetic contacts must still
 arrive complete, and every other non-synthetic record counts as
 corruption. A real contact recorded during the readout is delivered but
 not counted in `TIME_CONTACTS_VOLTAGE`, so G2 accepts a count of
@@ -133,7 +134,7 @@ hides addresses).
 |---|---|
 | Input | Image + `hil_full.conf` (65535 contacts per boot, paced fill → 53 blocks per boot) with `--erase`; 5 × (reset, wait 60 s; 265 blocks > 239 slots) without readout; scan; full readout (≤ 1800 s) |
 | Implementation | `test_g11_storage_full` |
-| Expected result | Radio status bit 2 (storage full) set; data level 7; all records uncorrupted. **Expected to fail today – finding 2**: the data level (B4; level 4 advertised). The storage-full bit is set since the B2 and B18 fixes (2026-11-24, checked with `--runxfail`). |
+| Expected result | Radio status bit 2 (storage full) set (B2, B18); data level 7 (B4); all records uncorrupted. |
 
 ### G12 – Open readout (documented risk)
 

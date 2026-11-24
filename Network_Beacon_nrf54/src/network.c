@@ -67,7 +67,7 @@ static void network_status_update_handler(struct k_work *work);
 static void network_flush_handler(struct k_work *work);
 static bool network_params_equal(const struct network_params *a,
 				 const struct network_params *b);
-static uint8_t contact_status_from_count(uint16_t number_dataset);
+static uint8_t contact_status_from_count(uint32_t number_dataset);
 
 static K_WORK_DELAYABLE_DEFINE(network_status_update_work,
 			       network_status_update_handler);
@@ -128,8 +128,7 @@ int network_init(void)
 		k_mutex_unlock(&contact_lock);
 		device_set_network_status_bits(
 			DATA_LEVEL_MASK,
-			contact_status_from_count(
-				(uint16_t)MIN(contact_total, UINT16_MAX)));
+			contact_status_from_count(contact_total));
 		return storage_err;
 	}
 
@@ -140,8 +139,7 @@ int network_init(void)
 	}
 	device_set_network_status_bits(
 		DATA_LEVEL_MASK,
-		contact_status_from_count(
-			(uint16_t)MIN(contact_total, UINT16_MAX)));
+		contact_status_from_count(contact_total));
 
 	return 0;
 }
@@ -321,7 +319,10 @@ static bool network_params_equal(const struct network_params *a,
 	       a->rssi_threshold_location == b->rssi_threshold_location;
 }
 
-static uint8_t contact_status_from_count(uint16_t number_dataset)
+/* The count is up to the flash + RAM capacity (216 156), above UINT16_MAX:
+ * levels 5-7 need the full 32-bit count (B4).
+ */
+static uint8_t contact_status_from_count(uint32_t number_dataset)
 {
 	if (number_dataset > DATA_LEVEL_7) {
 		return 7 << P_SHIFT_STATUS_DATA;
@@ -458,13 +459,9 @@ static void network_status_update_handler(struct k_work *work)
 		printk("Failed to count stored contacts (err %d)\n", err);
 		return;
 	}
-	if (number_dataset > UINT16_MAX) {
-		number_dataset = UINT16_MAX;
-	}
-
 	device_set_network_status_bits(
 		DATA_LEVEL_MASK,
-		contact_status_from_count((uint16_t)number_dataset));
+		contact_status_from_count(number_dataset));
 	err = adv_update();
 	if (err) {
 		printk("Failed to update network status advertising data (err %d)\n", err);

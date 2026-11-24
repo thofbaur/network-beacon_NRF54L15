@@ -9,7 +9,7 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 | # | Severity | Finding | Failing tests | Found | Status |
 |---|---|---|---|---|---|
 | 1 | High | Stored contacts are wiped on every reboot (details below) | C1 `contacts_survive_reboot`, `incompatible_format_is_cleared_and_store_usable_in_same_boot`, `power_cut_at_every_write_contacts`; C3 `contacts_in_flash_survive_boot`, `saved_parameters_loaded_when_contacts_pending_at_boot`; hardware: F1, G7, G8, G10, G11, I6 | 2026-10-02 | Fixed (commit "Fix B1: contact flash survives a reboot", 2026-11-22; host, F1/G7/G8/G10 on DK A, I6 on tag 153) |
-| 2 | Medium | Data levels 5–7 are never advertised | C3 `data_level_5_reported_above_100000_contacts`; G11 | 2026-10-02 | Open |
+| 2 | Medium | Data levels 5–7 are never advertised | C3 `data_level_5_reported_above_100000_contacts`, `data_levels_6_and_7_reported`; G11 | 2026-10-02 | Fixed (commit "Fix B4: data levels 5-7 advertised", 2026-11-24; host, E1/E2/E3 builds, G11 on DK A) |
 | 3 | Medium | The storage-full bit is never set | C3 `storage_full_bit_set_when_contacts_are_discarded`, C4 `self_report_storage_full_is_signalled`; G11 | 2026-10-02 | Fixed (commit "Fix B2: storage-full bit set when flash data is discarded", 2026-11-23; host, F1 on DK A; G11 shows the bit on DK A since the B18 fix, 2026-11-24) |
 | 4 | High | Manual eco mode stops scanning for good (details below) | C9 `manual_eco_mode_keeps_periodic_scan_bursts`, `manual_eco_mode_can_be_left_by_command`, `saved_eco_mode_scans_in_bursts_after_boot`, `eco_led_and_status_bit_same_for_both_triggers`, `motion_override_ends_inside_manual_eco_keeps_bursts`, `eco_burst_start_failure_sets_scan_error`; C10 `led_command_during_eco_does_not_restart_blinking`, `firework_stop_during_eco_keeps_status_led_off`; hardware: H11, H2 | 2026-10-02 | Fixed (commit "Fix B3: manual eco mode behaves like automatic eco", 2026-11-22; host, E1/E2, quick hardware suite and H11 on DK A, leaving by command checked once, automatic eco on tag 153; H2 waits for Q7) |
 | 5 | Low | Logger drops `DSA_NUS_FLAG_VOLTAGE` packets | B1 `voltage_package_is_decoded`, D1 `voltage_flag_decoded_by_both` | 2026-10-02 | Open |
@@ -88,6 +88,12 @@ New tests: C1 `full_contact_blocks_survive_reboot`,
 `contact_status_from_count()` takes a `uint16_t`, but the thresholds of
 levels 5–7 are 100000 / 150000 / 210000. Fix direction: use `uint32_t`
 end to end.
+
+**Fixed 2026-11-24 (B4).** `contact_status_from_count()` takes the
+`uint32_t` count of `network_get_contact_count()` (flash + RAM, at most
+216 156), the three clamps to `UINT16_MAX` in `network.c` are gone. C3 has a
+new case for levels 6 and 7; G11 is no longer marked: on DK A the full
+store (above 210 000 contacts) advertises level 7 with the storage-full bit.
 
 ### 3 – The storage-full bit is never set
 

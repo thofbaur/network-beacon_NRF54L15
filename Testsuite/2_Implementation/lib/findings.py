@@ -13,7 +13,6 @@ import pytest
 
 # Finding number -> title in 3_Results/Findings.md (and Release 2.0 ID)
 OPEN_FINDINGS = {
-    2: "Data levels 5-7 are never advertised (B4)",
     5: "Logger drops VOLTAGE packets (B10)",
     6: "Logger options without effect (B11)",
     7: "Logger crash on port loss (B9)",
@@ -22,7 +21,6 @@ OPEN_FINDINGS = {
 
 # C test cases (pytest id "<target>::<case>" of test_c) failing because of a finding
 C_CASES = {
-    "c3_network::c3_data_level_5_reported_above_100000_contacts": 2,
 }
 
 

@@ -21,7 +21,6 @@ import ble
 import firmware
 import frames
 import synthetic
-from findings import finding
 from repo import git, latest_release_tag, REPO
 
 pytestmark = [pytest.mark.hil, pytest.mark.ble]
@@ -51,6 +50,7 @@ class NearbyBeacons:
     contacts must still arrive complete."""
 
     MAX_REAL = 10  # more real contacts in one readout point to corruption
+    REAL_PER_MIN = 2  # long tests: a tag next to DK A adds about 1.2 per minute (G11, 2026-11-24)
 
     def __init__(self, lab):
         self.lab = lab
@@ -61,22 +61,25 @@ class NearbyBeacons:
     def is_real(self, contact: tuple[int, int, int]) -> bool:
         return not synthetic.contact_is_synthetic(contact) and contact[0] in self.ids
 
-    def split(self, contacts: list[tuple[int, int, int]]) -> tuple[list, list]:
-        """(own, real): DK A's own records and the real nearby contacts."""
+    def split(self, contacts: list[tuple[int, int, int]], minutes: float = 0.0) -> tuple[list, list]:
+        """(own, real): DK A's own records and the real nearby contacts.
+        `minutes`: how long DK A has been recording; a long test allows
+        REAL_PER_MIN more real contacts per minute."""
         unknown = {c[0] for c in contacts
                    if not synthetic.contact_is_synthetic(c) and c[0] not in self.ids}
         if unknown:
             self.ids |= ble.nearby_beacon_ids() - {self.lab.boards.dk_a.beacon_id}
         real = [c for c in contacts if self.is_real(c)]
         own = [c for c in contacts if not self.is_real(c)]
-        assert len(real) <= self.MAX_REAL, f"{len(real)} records from nearby beacons, e.g. {real[:3]}"
+        limit = self.MAX_REAL + int(self.REAL_PER_MIN * minutes)
+        assert len(real) <= limit, f"{len(real)} records from nearby beacons (limit {limit}), e.g. {real[:3]}"
         if real:
             print(f"left out {len(real)} real contact(s) from nearby beacons "
                   f"{sorted({c[0] for c in real})}: {real[:3]}")
         return own, real
 
-    def own(self, contacts: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
-        return self.split(contacts)[0]
+    def own(self, contacts: list[tuple[int, int, int]], minutes: float = 0.0) -> list[tuple[int, int, int]]:
+        return self.split(contacts, minutes)[0]
 
     def present(self) -> set[int]:
         """IDs other than DK A advertising right now (one 6 s scan)."""
@@ -358,10 +361,10 @@ def test_g10_firmware_update_keeps_data(lab, tmp_path):
 
 
 @pytest.mark.slow
-@finding(2)
 def test_g11_storage_full(lab, nearby):
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_full.conf",), suffix="_full")
     lab.ensure_a(image, erase=True)
+    started = time.monotonic()  # DK A records tags in range from here on
     # Per boot the paced fill of 65535 leaves 53 blocks (42612 contacts) in
     # flash, RAM is lost at the reset: 5 boots = 265 blocks > 239 slots, so
     # the oldest blocks are discarded and the flash is full.
@@ -372,7 +375,8 @@ def test_g11_storage_full(lab, nearby):
     assert advert.radio_status & 0x04, "storage-full bit (2) not set although contacts were discarded"
     assert advert.network_status & 0x0F == 7, "data level 7 expected above 210000 contacts"
     result = full_readout(lab, timeout=1800)
-    bad = [c for c in nearby.own(result.contacts) if not synthetic.contact_is_synthetic(c)]
+    minutes = (time.monotonic() - started) / 60
+    bad = [c for c in nearby.own(result.contacts, minutes) if not synthetic.contact_is_synthetic(c)]
     assert not bad
 
 

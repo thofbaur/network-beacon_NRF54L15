@@ -158,7 +158,8 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c3_second_export_begin_is_busy` | 10 contacts; export; export | `-EBUSY`. |
 | `c3_contact_dropped_when_ram_full_during_export` | 24000 contacts; export from RAM; contact −30 | Count unchanged; `dropping newest contact` logged. |
 | `c3_data_level_thresholds_up_to_level_4` | Fill to 0, 1, 2, 5000, 5001, 40001 contacts; advance 301 ms after each | Levels 0, 1, 2, 2, 3, 4. |
-| `c3_data_level_5_reported_above_100000_contacts` | Fill 100001; advance 301 ms | Level 5. **Fails today – finding 2.** |
+| `c3_data_level_5_reported_above_100000_contacts` | Fill 100001; advance 301 ms | Level 5 (finding 2 fixed, B4). |
+| `c3_data_levels_6_and_7_reported` | Fill 150001, then to 210001 | Levels 6, 7. |
 | `c3_capacity_allows_data_level_7` | Block count × 804 + ring 24000 | 216156 > 210000. |
 | `c3_export_drain_lowers_data_level` | Fill 6000; export all | Level 3, then 0. |
 | `c3_storage_full_bit_set_when_contacts_are_discarded` | Fill capacity + 2 × 804 contacts; export and commit one batch; export all | Count < filled; storage-full bit set, still set after the first batch, clear after the complete export (finding 3). |
