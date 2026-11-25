@@ -19,7 +19,7 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 | 9 | Low | Release build still contains printk | E3 `release_build_config` (with `--run-builds` or `--release-build-dir`), `release_conf_files_switch_off_boot_banners` | 2026-10-02 | Fixed (commit "Fix B12: no printk in the beacon release build", 2026-11-24; E1/E2, E3 on the tag release build) |
 | 10 | Medium | Last notification (`finished`) sometimes lost because the beacon disconnects right after it (details below) | G13; G9, G14, H12 | 2026-11-22 | Fixed (commit "Fix B17", 2026-11-24; G9, G13, G14 on DK A; the Base was not affected, H12) |
 | 11 | High | Contact flush slows down to tens of seconds as the flash fills (details below) | C1 `append_writes_only_the_block_record`, `no_metadata_write_while_full`, `power_cut_at_every_write_while_full`; F5; G11 | 2026-11-23 | Fixed (commit "Fix B18", 2026-11-24; host, F1/F5 and G on DK A; one compaction per partial export remains, see below) |
-| 12 | Medium | `Transfer complete` missing in 22 % of the field readouts that delivered all contacts; not finding 10 (details below) | – (field data; H12 passes) | 2026-11-24 | Open |
+| 12 | Medium | `Transfer complete` missing in 22 % of the field readouts that delivered all contacts; not finding 10 (details below) | C7 `finished_is_detected_for_the_raw_output`; H12 (Base ends the link); field data | 2026-11-24 | Fix in progress (Base fix 2026-11-24; the field condition is not reproduced, check with the next field logs) |
 | 13 | Low | One contact missing in G8 (36431 of 36432): test expectation, not a firmware defect (details below) | G8 | 2026-11-24 | Fixed (test, commit "Fix B17", 2026-11-24) |
 
 ## Details
@@ -233,9 +233,12 @@ reset each) saw `Transfer complete` in 100 of 100 readouts. The loss is
 specific to the Windows central of the test suite.
 
 Fix (2026-11-24, "Fix B17"): after `finished` the beacon waits for the
-central to disconnect (the Base does so 50 ms after it) and disconnects
-itself only after `CONFIG_DSA_NUS_FINISH_DISCONNECT_TIMEOUT_MS` (1000 ms);
-the computer disconnects 50 ms after `finished` like the Base. G9 requires
+central to disconnect and disconnects itself only after
+`CONFIG_DSA_NUS_FINISH_DISCONNECT_TIMEOUT_MS` (1000 ms); the computer
+disconnects 50 ms after `finished`. Correction: the production Base (raw
+output) does not parse `finished` and does not disconnect, so with it the
+beacon ends the link after the 1 s timeout (each readout 1 s longer); only a
+Base with parsed output disconnects 50 ms after `finished`. See finding 12. G9 requires
 `finished` again; G14 checks the timeout path.
 
 ### 11 – Contact flush slows down to tens of seconds as the flash fills
@@ -321,6 +324,75 @@ contacts (self-report or eco export failing, a disconnect before
 beacons, `output_queue_is_drained`), or the UART/logger path (findings 5, S1).
 Next step: a Base readout loop with several beacons and real self-report/eco
 data, and the Base log of a field readout without the line.
+
+Analysis 2026-11-24:
+
+- Only `finished` is missing: the line before the end has the same mix as
+  in complete readouts (contact 70 % vs 64 %, eco session 16 % vs 14 %,
+  self-report 14 % vs 11 %). Readouts without any acknowledged batch
+  (`Voltage` before the end) almost never lose it (5 of 444).
+- It depends on the next connection: when the Base connects another beacon
+  within 1 s after the end, `Transfer complete` is missing in 57 % (1251 of
+  2196); otherwise in 2.6 % (102 of 3922). By hour it follows the daytime
+  activity (25–39 % from 9 to 15 h, 7 % around midnight). It rises with the
+  readout size (1 % without contacts, 17 % below 100, 26–31 % above 5000).
+- The production Base (raw output) does not parse `finished` and does not
+  disconnect after it; with the field firmware the beacon disconnected right
+  after the stack reported `finished` sent (B17).
+- Bench (DK B as production Base, DK A only): 0 of 100 lost with 500
+  contacts (H12) and 0 of 10 with 30000 contacts, both with the beacon
+  disconnecting right after `finished` and with the B17 fix. The Base's RTT
+  log shows no ack timeout. The field condition, another beacon with data
+  waiting, is not reproduced yet (needs a second beacon).
+- Code: the Base drops a notification that arrives for a connection other
+  than `tagged_conn` (cleared on disconnect); host and HCI driver keep the
+  order data → disconnect, so the loss is not explained by the code read so
+  far. The field logs are from 2026-08-12 to 08-29, before the v1.0.0 tag
+  (09-17); the Base had acks from 08-12 and the output drain and
+  `tagged_conn` from 08-15, with the same rate before and after.
+
+Fix direction independent of the exact race: the Base ends the link itself
+after it has queued `finished` (raw output too: detect the control packet in
+`data_received()` and start the 50 ms finish disconnect), and the beacon
+keeps the link up to 1 s (B17). Then the link never ends before the Base has
+`finished`, and readouts through the production Base no longer wait for the
+beacon's timeout. Next step: a bench test with two beacons with data, the
+Base connecting the second right after the first (field condition), with
+the field-like beacon behaviour and with the fix.
+
+Fix (2026-11-24, Base `nus.c`, `message_parser.c`): with the raw output too
+the Base ends the link after `finished`. `data_received()` checks each
+forwarded notification with `message_parser_is_finished()` (new, shared with
+the parsed output) and, once `finished` is queued for output, calls
+`parser_finished()`: the existing 50 ms finish disconnect. The link no longer
+ends before the Base has `finished`, and with the B17 beacon fix a readout
+through the production Base no longer waits for the beacon's 1 s timeout
+(button 1, "stop after finished", now works with the raw output as well).
+Tests: C7 `finished_is_detected_for_the_raw_output`; H12 checks in addition
+that DK A's RTT log never shows its timeout disconnect (100 of 100 readouts
+ended by the Base; with the Base before the fix H12 fails: the beacon's
+timeout disconnect in 50 of 100, every second readout, not explained).
+
+Bench with the field condition (H13, 2026-11-24): DK B as production Base
+for any beacon (level 1), DK A with 500 contacts after each reset and tag
+153 (read out whenever it had recorded DK A), 30 readouts with contacts
+directly followed by the other beacon per run (next `Status` within 2 s;
+the field's "within 1 s" is between whole-second logger stamps):
+
+| Base | DK A | Readouts | Directly followed (DK A / tag) | Without `Transfer complete` |
+|---|---|---|---|---|
+| before the fix (9b4bdf8) | before B17 (b9caa9c), disconnects at once | 277 | 15 / 15 | 0 |
+| with the fix | before B17 | 264 | 15 / 15 | 0 |
+| with the fix | with B17 (and B12, B4) | 199 | 15 / 16 | 0 |
+
+The field loss is therefore not reproduced on the bench even with the
+field firmware and the field condition (the bench Base connects the next
+beacon after 1.2 s at the earliest, readouts of 500 contacts). Remaining
+differences to the field: many beacons in range (Base log and scan load,
+S19), larger readouts, the PC and logger of the field setup (findings 5,
+B8, S4). The fix stays (it removes the beacon's timeout from every readout
+and the order data → disconnect no longer depends on the beacon); whether
+it removes the field loss is shown by the next field logs.
 
 ### 13 – One contact missing once in G8
 

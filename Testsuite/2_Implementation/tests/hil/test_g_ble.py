@@ -8,10 +8,8 @@ reads it out over NUS like the Base. See 1_Specification/G_hil_ble.md.
 
 from __future__ import annotations
 
-import contextlib
 import random
 import re
-import threading
 import time
 from collections import Counter
 
@@ -240,26 +238,6 @@ def test_g7_reset_during_flash_write(lab, nearby):
 G8_EVENTS = re.compile(r"not acked|RAM full|changed during|Failed|failed|Discarded|Timed out")
 
 
-@contextlib.contextmanager
-def rtt_polled(dut):
-    """Read DK A's RTT log in the background while a readout runs: the
-    readout takes minutes and the RTT buffer would overflow meanwhile."""
-    stop = threading.Event()
-
-    def run():
-        while not stop.is_set():
-            dut.poll()
-            time.sleep(0.05)
-
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        thread.join()
-
-
 @pytest.mark.slow
 def test_g8_flushed_contacts_survive_reset(lab, nearby):
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_flash.conf",), suffix="_flash")
@@ -272,7 +250,7 @@ def test_g8_flushed_contacts_survive_reset(lab, nearby):
         f"{synthetic.flushed_contacts(synthetic.FLASH_CONTACTS)}")
     lab.reset_a(timeout=90)  # RAM contacts are lost by design, flash ones must stay
     lab.dut_a.collect(10)
-    with rtt_polled(lab.dut_a):
+    with lab.dut_a.polled():
         result = full_readout(lab, timeout=600)
     # Boot 1 flushed `flushed` entries, its oldest ones. Real contacts of a
     # beacon in range recorded before or during its fill are among them and

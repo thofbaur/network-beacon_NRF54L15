@@ -246,9 +246,10 @@ config DSA_NUS_FINISH_DISCONNECT_TIMEOUT_MS
 	default 1000
 	range 100 10000
 	help
-	  After the "finished" control packet the central ends the link (the
-	  Base 50 ms after it). The beacon disconnects itself only when the
-	  central is still connected after this time (B17).
+	  After the "finished" control packet the central may end the link
+	  (the Base 50 ms after it with parsed output; not with the production
+	  raw output). The beacon disconnects itself when the central is still
+	  connected after this time (B17).
 
 endmenu
 

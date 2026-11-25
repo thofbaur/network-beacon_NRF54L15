@@ -118,7 +118,7 @@ hides addresses).
 |---|---|
 | Input | Full readout; negotiated MTU from the BLE stack |
 | Implementation | `test_g9_readout_duration_and_packet_size` |
-| Expected result | All 500 contacts and `finished` (the computer then disconnects after 50 ms, like the Base; B17); no notification > MTU − 3; duration < 30 s. Run on Windows **and** macOS. |
+| Expected result | All 500 contacts and `finished` (the computer then disconnects after 50 ms; B17); no notification > MTU − 3; duration < 30 s. Run on Windows **and** macOS. |
 
 ### G10 – Firmware update with data on the device (slow)
 

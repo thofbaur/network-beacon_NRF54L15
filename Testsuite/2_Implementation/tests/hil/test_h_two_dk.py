@@ -1,4 +1,4 @@
-"""H1-H12 - hardware tests with DK A (beacon under test) and DK B in a
+"""H1-H13 - hardware tests with DK A (beacon under test) and DK B in a
 changing role: Commander (Control with UART commands), Beacon partner,
 Base, or Scan_New_Tags. See 1_Specification/H_hil_two_dk.md.
 """
@@ -14,7 +14,7 @@ import ble
 import firmware
 import frames
 import synthetic
-from repo import SCAN_TAGS, load_module
+from repo import SCAN_TAGS, git, load_module
 from uart import BaseLink, Commander, ScannerLink
 
 pytestmark = [pytest.mark.hil, pytest.mark.two_dk]
@@ -330,7 +330,8 @@ H12_READOUTS = 100
 H12_FINISHED_GRACE_S = 3.0
 
 
-def base_readouts_after_reset(lab, base, beacon_id: int, timeout: float = 180.0) -> tuple[list[list], bool]:
+def base_readouts_after_reset(lab, base, beacon_id: int, timeout: float = 180.0,
+                              contacts: int = synthetic.HIL_CONTACTS) -> tuple[list[list], bool]:
     """Reset DK A (500 synthetic contacts) and follow the Base's readouts of
     it until all synthetic contacts arrived: (the readouts up to the one
     that completed them, each a list of Base messages; 'Transfer complete'
@@ -355,7 +356,7 @@ def base_readouts_after_reset(lab, base, beacon_id: int, timeout: float = 180.0)
         seen: set[int] = set()
         for k, readout in enumerate(readouts()):
             seen |= {c[1] for c in contacts_from_base(readout) if synthetic.contact_is_synthetic(c)}
-            if len(seen) < synthetic.HIL_CONTACTS:
+            if len(seen) < contacts:
                 continue
             grace = time.monotonic() + H12_FINISHED_GRACE_S
             while True:
@@ -369,18 +370,156 @@ def base_readouts_after_reset(lab, base, beacon_id: int, timeout: float = 180.0)
     raise TimeoutError(f"no complete readout of beacon {beacon_id} through the Base within {timeout}s")
 
 
+H12_BEACON_TIMEOUT_LINE = "Central still connected after finished"  # nus.c, B17 timeout path
+
+
 @pytest.mark.slow
 def test_h12_finished_through_base_in_every_readout(base_chain):
-    """Finding 10 seen from the Base (the production central): 100 readouts
-    of DK A, each after a reset (500 contacts), must all end with
-    'Transfer complete' on the Base UART."""
+    """Finding 10 seen from the Base (the production central, raw output):
+    100 readouts of DK A, each after a reset (500 contacts), must all end
+    with 'Transfer complete' on the Base UART, and the Base must end the
+    link itself after 'finished' (B19): DK A's RTT log must not show its
+    1 s timeout disconnect."""
     a = base_chain.boards.dk_a.beacon_id
+    dut = base_chain.dut_a
     missing = []
-    with base_chain.dk_b_uart(BaseLink) as base:
+    beacon_ended = []
+    with base_chain.dk_b_uart(BaseLink) as base, dut.polled():
         for i in range(H12_READOUTS):
             readouts, finished = base_readouts_after_reset(base_chain, base, a)
             if not finished:
                 missing.append((i, len(contacts_from_base(readouts[-1]))))
-    print(f"'Transfer complete' missing in {len(missing)} of {H12_READOUTS} readouts: {missing[:10]}")
+            time.sleep(1.5)  # past the beacon's 1 s timeout, before the next reset clears the log
+            if any(H12_BEACON_TIMEOUT_LINE in line for line in dut.lines):
+                beacon_ended.append(i)
+    print(f"'Transfer complete' missing in {len(missing)} of {H12_READOUTS} readouts: {missing[:10]}; "
+          f"beacon ended the link after its timeout in {len(beacon_ended)}: {beacon_ended[:10]}")
     assert not missing, (f"'Transfer complete' missing in {len(missing)} of {H12_READOUTS} readouts "
                          f"(index, contacts received): {missing[:10]}")
+    assert not beacon_ended, (f"the Base did not end the link after 'finished' in {len(beacon_ended)} "
+                              f"readouts (the beacon's timeout did): {beacon_ended[:10]}")
+
+
+# Readouts with contacts directly followed by the other beacon. 30: with the
+# field's 57 % a loss is certain, at 10 % the chance of none is 4 %. The tag
+# is ready about every 20th readout (one contact per 1-2 min), so ~50 min.
+H13_SWITCHES = int(__import__("os").environ.get("DSA_H13_SWITCHES", "30"))
+H13_SWITCH_GAP_S = 2.0  # "directly": the field's "within 1 s" between whole-second logger stamps (B19)
+H13_READOUT_LEVEL = 1  # beacons with contacts (empty readouts hardly ever lose 'finished'); a tag often holds one
+H13_IDLE_S = 3.0  # a readout without 'finished' counts as ended after this time without messages
+H13_TIMEOUT_S = 3 * 3600  # the tag records about one contact per minute
+
+
+def _h13_image(kind: str, ref: str | None, tmp_path) -> tuple[firmware.Image, list]:
+    """The Base (any beacon, level H13_READOUT_LEVEL, autostart) or the hil
+    beacon from the working tree, or from the git ref `ref` (a worktree,
+    removed by the caller). Only for the analysis runs of finding 12."""
+    level = f"CONFIG_DSA_READOUT_LEVEL={H13_READOUT_LEVEL}"
+    if kind == "base":
+        if ref is None:
+            image = firmware.base_hil(255)
+            return firmware.Image(image.name + "_h13", image.app, image.board, image.confs,
+                                  (*image.defines, level)), []
+    elif ref is None:
+        return firmware.beacon_hil(), []
+    tree = tmp_path / f"{kind}_{ref}"
+    git("worktree", "add", "--detach", str(tree), ref)
+    if kind == "base":
+        image = firmware.Image(f"base_hil_255_h13_{ref}", tree / "Network_Base_nrf54", firmware.DK,
+                               (firmware.CONFIGS / "base_hil.conf",),
+                               ("CONFIG_DSA_TARGET_BEACON_ID=255", f"CONFIG_{firmware.BASE_AUTOSTART}=y", level))
+    else:
+        image = firmware.Image(f"beacon_hil_{ref}", tree / "Network_Beacon_nrf54", firmware.DK,
+                               (tree / "Network_Beacon_nrf54" / "dsa_dev.conf", firmware.CONFIGS / "hil.conf"))
+    return image, [tree]
+
+
+def h13_summary(records: list[dict]) -> dict[tuple[str, bool], tuple[int, int]]:
+    """(beacon, followed directly) -> (readouts with contacts, of them without 'finished')."""
+    out: dict[tuple[str, bool], list[int]] = {}
+    for r in records:
+        if r["contacts"]:
+            entry = out.setdefault((r["beacon"], r["direct"]), [0, 0])
+            entry[0] += 1
+            entry[1] += not r["finished"]
+    return {k: (v[0], v[1]) for k, v in sorted(out.items())}
+
+
+@pytest.mark.slow
+@pytest.mark.tags
+def test_h13_finished_when_the_next_beacon_follows(lab, require_base_autostart, tmp_path):
+    """Finding 12 (B19) on the bench: the Base (any beacon, level 1) reads
+    DK A (500 contacts after each reset) and a tag from boards.toml [tags]
+    alternately. Every readout with contacts must end with 'Transfer
+    complete', in particular when the other beacon's readout starts within
+    2 s (field: next beacon in the same or next logger second, 57 % missing). The tag's storage is read out and emptied.
+    Analysis runs: DSA_H13_BASE_REF / DSA_H13_BEACON_REF build the Base /
+    DK A from a git ref instead of the working tree."""
+    import os
+
+    if not lab.boards.tag_ids:
+        pytest.skip("no tags listed in boards.toml [tags]")
+    a = str(lab.boards.dk_a.beacon_id)
+    trees = []
+    try:
+        base_image, t = _h13_image("base", os.environ.get("DSA_H13_BASE_REF"), tmp_path)
+        trees += t
+        beacon_image, t = _h13_image("beacon", os.environ.get("DSA_H13_BEACON_REF"), tmp_path)
+        trees += t
+        lab.ensure_a(beacon_image, erase=lab.current.get(lab.boards.dk_a.jlink_serial) != beacon_image.name)
+        lab.ensure_b(base_image)
+        records: list[dict] = []
+        with lab.dk_b_uart(BaseLink) as base:
+            base.poll()
+            base.messages.clear()
+            lab.reset_a(wait_for=None)
+            reset_after = 0  # DK A is reset once its readout number >= this ended
+            deadline = time.monotonic() + H13_TIMEOUT_S
+            while time.monotonic() < deadline:
+                new = list(base.parser.feed(base.capture.take()))
+                now = time.monotonic()
+                for m in new:
+                    if any(line.startswith("Status:") for line in m.output_lines):
+                        if records:
+                            prev = records[-1]
+                            prev["direct"] = (m.beacon_id != prev["beacon"]
+                                              and now - prev["last"] <= H13_SWITCH_GAP_S)
+                            prev["ended"] = True
+                            print(f"H13 readout {len(records) - 1}: beacon {prev['beacon']}, {prev['contacts']} "
+                                  f"contacts, finished {prev['finished']}, next {m.beacon_id} after "
+                                  f"{now - prev['last']:.1f} s", flush=True)
+                        records.append({"beacon": m.beacon_id, "start": now, "last": now, "contacts": 0,
+                                        "finished": False, "direct": False, "ended": False})
+                        continue
+                    if not records or m.beacon_id != records[-1]["beacon"]:
+                        continue  # output of no tracked readout
+                    r = records[-1]
+                    r["last"] = now
+                    r["contacts"] += sum(line.startswith("ID2: ") for line in m.output_lines)
+                    r["finished"] |= "Transfer complete. Disconnecting" in m.output_lines
+                own = [i for i, r in enumerate(records) if r["beacon"] == a]
+                if own and own[-1] >= reset_after:
+                    r = records[own[-1]]
+                    if r["ended"] or r["finished"] or now - r["last"] > H13_IDLE_S:
+                        lab.reset_a(wait_for=None)
+                        reset_after = len(records)
+                switches = sum(1 for r in records if r["contacts"] and r["direct"])
+                if switches >= H13_SWITCHES:
+                    break
+                time.sleep(0.1)
+    finally:
+        for tree in trees:
+            git("worktree", "remove", "--force", str(tree))
+    records = records[:-1]  # the last readout may still be running
+    summary = h13_summary(records)
+    print(f"H13 base={os.environ.get('DSA_H13_BASE_REF', 'working tree')} "
+          f"beacon={os.environ.get('DSA_H13_BEACON_REF', 'working tree')}: {len(records)} readouts")
+    for (beacon, direct), (n, lost) in summary.items():
+        print(f"  beacon {beacon}, {'next beacon within 2 s' if direct else 'no direct switch'}: "
+              f"{lost} of {n} without 'Transfer complete'")
+    lost = [(i, r["beacon"], r["contacts"]) for i, r in enumerate(records)
+            if r["contacts"] and not r["finished"]]
+    assert sum(1 for r in records if r["contacts"] and r["direct"]) >= H13_SWITCHES, (
+        f"only {sum(1 for r in records if r['contacts'] and r['direct'])} direct switches in "
+        f"{H13_TIMEOUT_S} s: {summary}")
+    assert not lost, f"'Transfer complete' missing in {len(lost)} readouts (index, beacon, contacts): {lost[:10]}"

@@ -170,6 +170,13 @@ static void handle_eco_log_block(uint8_t beacon_id, const uint8_t *data,
 	}
 }
 
+bool message_parser_is_finished(const uint8_t *data, uint16_t len)
+{
+	return data != NULL && len == 1U + DSA_CONTROL_LEN &&
+	       data[0] == DSA_NUS_FLAG_CONTROL &&
+	       memcmp(&data[1], "finished", DSA_CONTROL_LEN) == 0;
+}
+
 static void handle_control_package(uint8_t beacon_id, const uint8_t *data)
 {
 	if (memcmp(data, "finished", DSA_CONTROL_LEN) == 0) {

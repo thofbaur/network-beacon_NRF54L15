@@ -273,6 +273,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c7_eco_log_length_mismatch_is_rejected` | `07 02` + one entry | No output. |
 | `c7_finished_control_package_invokes_callback` | ID 2, `04 "finished"` | Line printed; callback once. |
 | `c7_other_control_package_is_ignored` | `04 "unknown!"` | No output, no callback. |
+| `c7_finished_is_detected_for_the_raw_output` | `message_parser_is_finished()` with `04 "finished"`; `04 "unknown!"`; 8 bytes; 10 bytes; flag `02` + `"finished"`; NULL | True only for the first; no output (the raw output uses it to end the link after `finished`, B19). |
 | `c7_wrong_fixed_lengths_are_rejected` | TIME 3 bytes, VOLTAGE 3 bytes, TCV 2 bytes, CONTROL 2 bytes | No output. |
 | `c7_unknown_flag_is_dumped_as_default_package` | ID 9, `42 01 02 FF` | `ID: 9 DEFAULT uint8=66 1 2 255`. |
 | `c7_empty_notification_is_ignored` | Length 0 | No output. |

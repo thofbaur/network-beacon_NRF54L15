@@ -7,8 +7,9 @@ Readout protocol (Network_Beacon_nrf54/src/nus.c):
   3. beacon notifies: TIME_CONTACTS_VOLTAGE, then DATA / SELF_REPORT / ECO_LOG
      batches - each batch waits for an ack {0xAC, flag, count} written to RX
      (2 s timeout) - then CONTROL "finished"
-  4. the central disconnects (the Base 50 ms after "finished"); the beacon
-     disconnects itself only if the central has not within about 1 s (B17).
+  4. this central disconnects 50 ms after "finished" (as the Base does with
+     parsed output; with the production raw output the Base does not), else
+     the beacon disconnects after about 1 s (B17).
 Notifications are decoded with dsa_logger.parse_payload, so the tests use the
 same decoder as production.
 

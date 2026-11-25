@@ -137,7 +137,16 @@ n; 2026-11-24) starts scanning at boot with `CONFIG_DSA_READOUT_LEVEL`;
 
 | | |
 |---|---|
-| Input | DK B = Base targeting DK A (`base_hil`, autostart, readout level 1); 100 × (J-Link reset of DK A without waiting for its RTT log, follow the Base UART until all 500 synthetic contacts arrived, counted across readouts because the Base may connect while DK A still fills; then up to 3 s for `Transfer complete`) |
+| Input | DK B = Base targeting DK A (`base_hil`, autostart, readout level 1); 100 × (J-Link reset of DK A without waiting for its RTT log, follow the Base UART until all 500 synthetic contacts arrived, counted across readouts because the Base may connect while DK A still fills; then up to 3 s for `Transfer complete`; 1.5 s more with DK A's RTT log read in the background) |
 | Requirements | DK A, DK B with vcom; `--slow` |
 | Implementation | `test_h12_finished_through_base_in_every_readout` |
-| Expected result | Every readout that completes the 500 contacts ends with `Transfer complete. Disconnecting` on the Base UART (finding 10 seen from the production central; the Postprocessing pipeline counts a readout as complete only with that line). |
+| Expected result | Every readout that completes the 500 contacts ends with `Transfer complete. Disconnecting` on the Base UART (finding 10 seen from the production central; the Postprocessing pipeline counts a readout as complete only with that line); DK A's RTT log never shows `Central still connected after finished`: the Base, not the beacon's 1 s timeout, ends the link (B19). |
+
+### H13 – `finished` when the next beacon follows (slow, tags)
+
+| | |
+|---|---|
+| Input | DK B = Base with target 255 (any beacon), autostart, readout level 1; DK A = hil build (500 contacts after each reset); a tag from `boards.toml [tags]` in range, which records DK A as a contact (about one per 1–2 min) and is read out and emptied. DK A is reset as soon as its readout ended. Each readout is followed on the Base UART (time stamps taken on arrival, 0.1 s); "directly followed" = the other beacon's `Status` line within 2 s after the readout's last line (the field analysis' "within 1 s" between whole-second logger stamps). Until 30 readouts with contacts were directly followed (about 10–15 min). Analysis runs: `DSA_H13_BASE_REF` / `DSA_H13_BEACON_REF` build the Base / DK A from a git ref (worktree) |
+| Requirements | DK A, DK B with vcom, a tag; `--slow`, `-m tags` |
+| Implementation | `test_h13_finished_when_the_next_beacon_follows` |
+| Expected result | Every readout with contacts ends with `Transfer complete. Disconnecting` (finding 12, B19: in the field 57 % missing when the next beacon connects within 1 s); summary per beacon and direct / not direct printed. |

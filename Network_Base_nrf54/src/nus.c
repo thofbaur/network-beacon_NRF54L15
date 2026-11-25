@@ -154,6 +154,15 @@ static uint8_t data_received(struct bt_nus_client *nus,
 	 */
 	if (len >= 2 && nus_flag_is_ackable(data[0])) {
 		(void)send_ack(data[0], data[1]);
+	} else if (message_parser_is_finished(data, len)) {
+		/* "finished" is queued for output: the Base ends the link now
+		 * (50 ms, as with parsed output), not the beacon. Otherwise
+		 * the link waits for the beacon's timeout (B17), and a beacon
+		 * that drops the link right after "finished" can lose it
+		 * (field data: 57 % when the next beacon follows at once, B19).
+		 */
+		LOG_INF("Received finished control package");
+		parser_finished();
 	}
 #else
 	message_parser_feed(tagged_beacon_id, data, len);

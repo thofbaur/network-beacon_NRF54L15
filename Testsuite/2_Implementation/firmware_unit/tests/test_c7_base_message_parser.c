@@ -135,6 +135,25 @@ MT_TEST(c7_other_control_package_is_ignored)
 	MT_ASSERT_EQ(0, fake_output_line_count);
 }
 
+MT_TEST(c7_finished_is_detected_for_the_raw_output)
+{
+	/* The raw output (production) forwards packets unparsed and uses this
+	 * check to end the link after "finished" (B17, B19).
+	 */
+	const uint8_t finished[] = { DSA_NUS_FLAG_CONTROL, 'f', 'i', 'n', 'i', 's', 'h', 'e', 'd' };
+	const uint8_t other[] = { DSA_NUS_FLAG_CONTROL, 'u', 'n', 'k', 'n', 'o', 'w', 'n', '!' };
+	const uint8_t longer[] = { DSA_NUS_FLAG_CONTROL, 'f', 'i', 'n', 'i', 's', 'h', 'e', 'd', 0 };
+	const uint8_t data_flag[] = { DSA_NUS_FLAG_DATA, 'f', 'i', 'n', 'i', 's', 'h', 'e', 'd' };
+
+	MT_ASSERT(message_parser_is_finished(finished, sizeof(finished)));
+	MT_ASSERT(!message_parser_is_finished(other, sizeof(other)));
+	MT_ASSERT(!message_parser_is_finished(finished, sizeof(finished) - 1));
+	MT_ASSERT(!message_parser_is_finished(longer, sizeof(longer)));
+	MT_ASSERT(!message_parser_is_finished(data_flag, sizeof(data_flag)));
+	MT_ASSERT(!message_parser_is_finished(NULL, 9));
+	MT_ASSERT_EQ(0, fake_output_line_count); /* a check only, no output */
+}
+
 MT_TEST(c7_wrong_fixed_lengths_are_rejected)
 {
 	const uint8_t time_short[] = { DSA_NUS_FLAG_TIME, 1, 2, 3 };
@@ -209,6 +228,7 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c7_eco_log_length_mismatch_is_rejected),
 	MT_CASE(c7_finished_control_package_invokes_callback),
 	MT_CASE(c7_other_control_package_is_ignored),
+	MT_CASE(c7_finished_is_detected_for_the_raw_output),
 	MT_CASE(c7_wrong_fixed_lengths_are_rejected),
 	MT_CASE(c7_unknown_flag_is_dumped_as_default_package),
 	MT_CASE(c7_empty_notification_is_ignored),

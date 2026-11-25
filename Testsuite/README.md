@@ -40,7 +40,7 @@ when installed).
 | `pytest --hil 2_Implementation/tests/hil/test_g_ble.py` | G | DK A + Bluetooth adapter |
 | `pytest --hil 2_Implementation/tests/hil/test_h_two_dk.py` | H | DK A + DK B (+ Bluetooth) |
 | `pytest --hil --slow …` | adds F3, G7, G8, G10, G11, H8, H10 | as above, hours |
-| `pytest --hil -m tags` | H9 | tags listed in `boards.toml` |
+| `pytest --hil -m tags` | H9; with `--slow` also H13 (the tag is read out and emptied) | tags listed in `boards.toml` |
 | `python 2_Implementation/firmware_unit/build.py --run` | C without pytest | C compiler |
 | `1_Specification/TAG_CHECKLIST.md` | I | tags, Base, lab equipment |
 

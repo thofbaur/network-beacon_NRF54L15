@@ -3,7 +3,9 @@ halt, and the RTT console (printk output of hil.conf builds)."""
 
 from __future__ import annotations
 
+import contextlib
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -16,6 +18,8 @@ class Dut:
     _jlink: object = None
     _text: str = ""
     lines: list[str] = field(default_factory=list)
+    # J-Link access from polled()'s background thread and the test thread.
+    _lock: threading.RLock = field(default_factory=threading.RLock)
 
     def connect(self) -> "Dut":
         import pylink
@@ -40,11 +44,13 @@ class Dut:
         """Hardware reset; the firmware runs again from boot."""
         if clear_log:
             self.clear()
-        self._jlink.reset(halt=False)
-        self._jlink.rtt_start()
+        with self._lock:
+            self._jlink.reset(halt=False)
+            self._jlink.rtt_start()
 
     def poll(self) -> None:
-        data = self._jlink.rtt_read(0, 4096)
+        with self._lock:
+            data = self._jlink.rtt_read(0, 4096)
         if data:
             self._text += bytes(data).decode("utf-8", errors="replace")
             *complete, self._text = self._text.split("\n")
@@ -75,3 +81,25 @@ class Dut:
             self.poll()
             time.sleep(0.05)
         return self.lines[start:]
+
+    @contextlib.contextmanager
+    def polled(self, interval: float = 0.05):
+        """Read the RTT log in the background meanwhile: readouts take
+        seconds to minutes, and the RTT buffer overflows if nobody reads."""
+        stop = threading.Event()
+
+        def run():
+            while not stop.is_set():
+                try:
+                    self.poll()
+                except Exception:  # noqa: BLE001 - J-Link busy during a reset
+                    pass
+                time.sleep(interval)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            yield self
+        finally:
+            stop.set()
+            thread.join()

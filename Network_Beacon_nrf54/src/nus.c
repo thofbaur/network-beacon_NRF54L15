@@ -179,9 +179,10 @@ static void nus_idle_timeout_handler(struct k_work *work)
 /* B17: the beacon used to disconnect as soon as the stack reported
  * "finished" sent. That only means the central's controller acknowledged
  * it; a central whose host had not processed it yet when the link ended
- * dropped it (1-3 in 40 readouts with a Windows central). The central ends
- * the link after "finished" (the Base 50 ms after it); the beacon does so
- * only if the central stays connected.
+ * dropped it (1-3 in 40 readouts with a Windows central). A central may end
+ * the link after "finished" (the Base does so 50 ms after it only with
+ * parsed output; with the production raw output it does not parse it);
+ * otherwise the beacon does after the timeout.
  */
 static void nus_finish_timeout_handler(struct k_work *work)
 {
