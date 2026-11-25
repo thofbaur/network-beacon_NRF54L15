@@ -1,4 +1,4 @@
-"""H1-H13 - hardware tests with DK A (beacon under test) and DK B in a
+"""H1-H14 - hardware tests with DK A (beacon under test) and DK B in a
 changing role: Commander (Control with UART commands), Beacon partner,
 Base, or Scan_New_Tags. See 1_Specification/H_hil_two_dk.md.
 """
@@ -14,7 +14,7 @@ import ble
 import firmware
 import frames
 import synthetic
-from repo import SCAN_TAGS, git, load_module
+from repo import SCAN_TAGS, dsa_logger, git, load_module
 from uart import BaseLink, Commander, ScannerLink
 
 pytestmark = [pytest.mark.hil, pytest.mark.two_dk]
@@ -523,3 +523,121 @@ def test_h13_finished_when_the_next_beacon_follows(lab, require_base_autostart, 
         f"only {sum(1 for r in records if r['contacts'] and r['direct'])} direct switches in "
         f"{H13_TIMEOUT_S} s: {summary}")
     assert not lost, f"'Transfer complete' missing in {len(lost)} readouts (index, beacon, contacts): {lost[:10]}"
+
+
+# H14 - logger stall (S4): the logger reads the Base's VCOM in one loop, so a
+# stall of the loop (slow disk, virus scanner, loaded PC) must be bridged by
+# the receive buffers between the Base UART and pyserial. 5 000 contacts are
+# about 26 KB of Base output, 2.2 s at 115 200 baud: a 5 s pause covers the
+# whole readout. Measured 2026-11-25 with pyserial's default (4 KB): 0 of 5 000
+# contacts missing after a 0.5 s pause, 816 after 1 s, 2 400 after 2 s, 4 088
+# after 5 s; with 1 MB none.
+H14_CONTACTS = 5000
+H14_PAUSES_S = (0.0, 0.5, 1.0, 2.0, 5.0)
+H14_IDLE_S = 10.0  # the transfer counts as ended after this time without bytes
+H14_QUIET_S = 2.0  # before each reset: no Base output for this long (no readout running)
+H14_TIMEOUT_S = 120.0
+
+
+class H14DefaultBuffer:
+    """The logger's read loop with pyserial's default receive buffer (the
+    logger before S4): the reference that shows the risk."""
+
+    def __init__(self, port: str):
+        import serial
+
+        self._serial = serial.Serial(port, 115200, timeout=0.1)
+
+    def read(self) -> bytes:
+        return self._serial.read(self._serial.in_waiting or 1)
+
+    def close(self) -> None:
+        self._serial.close()
+
+
+class H14Logger:
+    """dsa_logger's own UartInput (with its receive buffer)."""
+
+    def __init__(self, port: str):
+        self._input = dsa_logger().UartInput(port, 115200)
+        self._input.open()
+
+    def read(self) -> bytes:
+        return self._input.read()
+
+    def close(self) -> None:
+        self._input.close()
+
+
+H14_READERS = {"default buffer": H14DefaultBuffer, "logger": H14Logger}
+
+
+def h14_capture(lab, port: str, beacon_id: int, pause: float, reader_cls) -> dict:
+    """Wait until the Base is quiet, reset DK A and read the Base's output
+    with `reader_cls`, stopping the reading for `pause` seconds when the
+    first contact line of DK A was decoded."""
+    parser = dsa_logger().MessageParser()
+    messages: list = []
+    received = 0
+    reader = reader_cls(port)
+    try:
+        quiet = time.monotonic()
+        while time.monotonic() - quiet < H14_QUIET_S:
+            if reader.read():
+                quiet = time.monotonic()
+        lab.reset_a(wait_for=None)
+        stalled = False
+        start = time.monotonic()
+        last = start
+        while time.monotonic() - start < H14_TIMEOUT_S:
+            chunk = reader.read()
+            now = time.monotonic()
+            if chunk:
+                received += len(chunk)
+                last = now
+                messages += parser.feed(chunk)
+                if not stalled and contacts_from_base([m for m in messages if m.beacon_id == str(beacon_id)]):
+                    stalled = True
+                    time.sleep(pause)
+            elif stalled and now - last > H14_IDLE_S:
+                break
+    finally:
+        reader.close()
+    own = [m for m in messages if m.beacon_id == str(beacon_id)]
+    contacts = contacts_from_base(own)
+    timers = {c[1] for c in contacts if synthetic.contact_is_synthetic(c)}
+    lines = [line for m in own for line in m.output_lines]
+    return {
+        "bytes": received,
+        "missing": len(set(range(1, H14_CONTACTS + 1)) - timers),
+        "other": sum(1 for c in contacts if not synthetic.contact_is_synthetic(c)),
+        "readouts": sum(line.startswith("Status:") for line in lines),
+        "finished": sum(line == "Transfer complete. Disconnecting" for line in lines),
+    }
+
+
+@pytest.mark.slow
+def test_h14_logger_stall_bridged_by_the_receive_buffer(lab, require_base_autostart):
+    """S4: for each reader and pause, how many of the 5 000 contacts of one
+    readout arrive. The logger (1 MB receive buffer) must lose none up to a
+    5 s pause; the default buffer is measured for comparison only, but must
+    lose none without a pause (otherwise the loss is not the reader's)."""
+    a = lab.boards.dk_a.beacon_id
+    image = firmware.beacon_hil(defines=(f"CONFIG_DSA_DEV_SYNTHETIC_CONTACT_COUNT={H14_CONTACTS}",),
+                                suffix=f"_{H14_CONTACTS}")
+    lab.ensure_a(image, erase=lab.current.get(lab.boards.dk_a.jlink_serial) != image.name)
+    lab.ensure_b(firmware.base_hil(a))
+    if lab.boards.dk_b is None or not lab.boards.dk_b.vcom:
+        pytest.skip("DK B vcom not configured in boards.toml")
+    results = {}
+    for name, reader_cls in H14_READERS.items():
+        for pause in H14_PAUSES_S:
+            r = h14_capture(lab, lab.boards.dk_b.vcom, a, pause, reader_cls)
+            results[(name, pause)] = r
+            print(f"H14 {name}, pause {pause} s: {r['missing']} of {H14_CONTACTS} missing, {r['bytes']} bytes, "
+                  f"{r['readouts']} readouts, {r['finished']} finished, {r['other']} other records", flush=True)
+    baseline = [(k, r["missing"]) for k, r in results.items() if k[1] == 0.0 and r["missing"]]
+    assert not baseline, f"contacts missing without a pause (not a reader stall): {baseline}"
+    logger = [(k[1], r["missing"]) for k, r in results.items() if k[0] == "logger" and r["missing"]]
+    assert not logger, f"the logger lost contacts during a stall (pause s, missing): {logger}"
+    assert all(r["finished"] for k, r in results.items() if k[0] == "logger")

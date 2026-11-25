@@ -21,6 +21,7 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 | 11 | High | Contact flush slows down to tens of seconds as the flash fills (details below) | C1 `append_writes_only_the_block_record`, `no_metadata_write_while_full`, `power_cut_at_every_write_while_full`; F5; G11 | 2026-11-23 | Fixed (commit "Fix B18", 2026-11-24; host, F1/F5 and G on DK A; one compaction per partial export remains, see below) |
 | 12 | Medium | `Transfer complete` missing in 22 % of the field readouts that delivered all contacts; not finding 10 (details below) | C7 `finished_is_detected_for_the_raw_output`; H12 (Base ends the link); field data | 2026-11-24 | Fix in progress (Base fix 2026-11-24; the field condition is not reproduced, check with the next field logs) |
 | 13 | Low | One contact missing in G8 (36431 of 36432): test expectation, not a firmware defect (details below) | G8 | 2026-11-24 | Fixed (test, commit "Fix B17", 2026-11-24) |
+| 14 | Medium | A logger stall of 1 s or more loses Base output: pyserial's default receive buffer (4 KB on Windows) is too small (details below) | H14; B6 `uart_requests_large_receive_buffer` | 2026-11-25 | Fixed (commit "Fix S4 buffer: logger requests a 1 MB receive buffer", 2026-11-25; B6, H14 on DK A + DK B) |
 
 ## Details
 
@@ -417,3 +418,29 @@ and no corrupted record. On failure it reads out a second time and reports
 the missing timers, whether they arrive then, and the RTT lines about
 unacknowledged batches, full RAM and failed flushes (RTT read in the
 background during the readout).
+
+### 14 – Logger stall loses Base output
+
+H14 (2026-11-25, DK B as Base, DK A with 5 000 contacts, 25 808 bytes): the
+reader stops reading for a pause when the first contact line arrives, as a
+stalled logger loop would.
+
+| Pause | Missing with pyserial's default buffer | Missing with 1 MB |
+|---|---|---|
+| 0 s | 0 | 0 |
+| 0.5 s | 0 | 0 |
+| 1 s | 816 | 0 |
+| 2 s | 2 400 / 2 448 (two runs) | 0 |
+| 5 s | 4 088 / 4 136 | 0 |
+
+The buffers between the Base UART and pyserial together hold about 7 KB,
+about 0.65 s of Base output at 115 200 baud. What arrives after that is
+dropped while the Base keeps acknowledging, so the contacts are lost on the
+beacon too. The parser rejected the cut frames: no fake records in these
+runs. The Windows / J-Link VCOM driver honours `set_buffer_size`; with 1 MB
+nothing is lost up to 5 s (a whole readout).
+
+Fix: `UartInput.open()` requests `UART_RX_BUFFER_SIZE` (1 MB) with
+`set_buffer_size` where pyserial offers it (Windows). Tests: B6
+`uart_requests_large_receive_buffer`, H14 (the logger's own `UartInput`).
+The rest of S4 (reader thread) is in `Release 2.0.md`.

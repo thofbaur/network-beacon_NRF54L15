@@ -1,6 +1,6 @@
 # Class H – Hardware tests with DK A and DK B
 
-Run with `pytest --hil 2_Implementation/tests/hil/test_h_two_dk.py` (`--slow` for H8, H10).
+Run with `pytest --hil 2_Implementation/tests/hil/test_h_two_dk.py` (`--slow` for H8, H10, H12, H13, H14).
 Requirements for all H tests: DK A and DK B over USB, `0_Environment/boards.toml`
 with DK B's VCOM port, J-Link + `pylink-square`, nRF Connect SDK toolchain,
 `pyserial`; most also the computer's Bluetooth adapter. DK A runs the hil
@@ -150,3 +150,12 @@ n; 2026-11-24) starts scanning at boot with `CONFIG_DSA_READOUT_LEVEL`;
 | Requirements | DK A, DK B with vcom, a tag; `--slow`, `-m tags` |
 | Implementation | `test_h13_finished_when_the_next_beacon_follows` |
 | Expected result | Every readout with contacts ends with `Transfer complete. Disconnecting` (finding 12, B19: in the field 57 % missing when the next beacon connects within 1 s); summary per beacon and direct / not direct printed. |
+
+### H14 – Logger stall bridged by the receive buffer (slow)
+
+| | |
+|---|---|
+| Input | DK B = Base with target DK A, autostart; DK A = hil build with 5 000 synthetic contacts (about 26 KB of Base output, 2.2 s at 115 200 baud). For each reader and each pause (0, 0.5, 1, 2, 5 s): wait until the Base is quiet for 2 s, reset DK A and read the Base VCOM, stopping the reading for the pause when the first contact line was decoded; the transfer ends after 10 s without bytes. Readers: `dsa_logger.UartInput` (the logger, 1 MB receive buffer) and the same read loop with pyserial's default buffer (4 KB on Windows; reference) |
+| Requirements | DK A, DK B with vcom; `--slow` |
+| Implementation | `test_h14_logger_stall_bridged_by_the_receive_buffer` |
+| Expected result | Without a pause all 5 000 contacts arrive with both readers. The logger loses no contact up to a 5 s pause and sees `Transfer complete` every time. The reference is printed only (S4 in `Release 2.0.md`; 2026-11-25: 0 missing after 0.5 s, about 820 after 1 s, about 2 400 after 2 s, about 4 100 after 5 s; no fake records, the parser dropped the cut frames). |

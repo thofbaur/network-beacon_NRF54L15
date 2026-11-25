@@ -21,6 +21,12 @@ DEFAULT_RTT_CHANNEL = 0
 DEFAULT_RTT_INTERFACE = "SWD"
 DEFAULT_RTT_SPEED = 4000
 READ_CHUNK_SIZE = 1024
+# Receive buffer requested from the serial driver (Windows; S4). With
+# pyserial's default (4 KB) the buffers up to pyserial bridge about 0.65 s of
+# logger stall at 115200 baud: a readout of 5 000 contacts (about 26 KB) loses
+# contacts from a 1 s stall on (Testsuite H14). 1 MB bridges more than a
+# minute of Base output.
+UART_RX_BUFFER_SIZE = 1 << 20
 IDLE_SLEEP_SECONDS = 0.01
 DSA_DATA_SET_LEN = 5
 DSA_ECO_LOG_ENTRY_LEN = 6
@@ -102,6 +108,8 @@ class UartInput(InputSource):
             raise RuntimeError("pyserial is required for UART input. Install requirements.txt.") from exc
 
         self._serial = serial.Serial(self.port, self.baud, timeout=0.1)
+        if hasattr(self._serial, "set_buffer_size"):  # Windows only; POSIX keeps the kernel buffer
+            self._serial.set_buffer_size(rx_size=UART_RX_BUFFER_SIZE)
 
     def read(self) -> bytes:
         if self._serial is None:

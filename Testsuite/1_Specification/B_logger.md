@@ -151,3 +151,4 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b6_lost_port_keeps_already_written_lines` | Two frames, then `OSError` | 2 lines on disk, `OSError` raised, input closed. |
 | `test_b6_lost_port_is_reported_as_error` | `main([])` with one frame then `OSError` | Return code 1. **Fails today:** unhandled `OSError`. |
 | `test_b6_disk_write_failure_is_not_silent` | One frame; `write_message` raises `OSError(28, "No space left on device")` | `OSError` raised, input closed. |
+| `test_b6_uart_requests_large_receive_buffer[windows\|posix]` | `UartInput("COM6", 115200).open()` with a fake pyserial, with and without `set_buffer_size` (Windows / POSIX) | Port opened with 115200 baud, timeout 0.1 s; on Windows a receive buffer of 1 MB requested (S4, H14), on POSIX nothing requested. |

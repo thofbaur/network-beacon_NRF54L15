@@ -126,3 +126,40 @@ def test_b6_disk_write_failure_is_not_silent(log, tmp_path, monkeypatch):
     with pytest.raises(OSError):
         log.run_logger(source, log.MessageParser(), out)
     assert source.closed
+
+
+class FakeSerialModule:
+    """Stands in for pyserial: records the Serial() call and the requested
+    receive buffer. `windows=False` gives a Serial without set_buffer_size,
+    as pyserial on POSIX."""
+
+    def __init__(self, windows=True):
+        module = self
+        self.opened = None
+        self.rx_size = None
+
+        class Serial:
+            def __init__(self, port, baud, timeout):
+                module.opened = (port, baud, timeout)
+
+            def close(self):
+                pass
+
+        if windows:
+            def set_buffer_size(self, rx_size=None, tx_size=None):
+                module.rx_size = rx_size
+
+            Serial.set_buffer_size = set_buffer_size
+        self.Serial = Serial
+
+
+@pytest.mark.parametrize("windows", [True, False], ids=["windows", "posix"])
+def test_b6_uart_requests_large_receive_buffer(log, monkeypatch, windows):
+    fake = FakeSerialModule(windows)
+    monkeypatch.setitem(__import__("sys").modules, "serial", fake)
+    source = log.UartInput("COM6", 115200)
+    source.open()
+    source.close()
+    assert fake.opened == ("COM6", 115200, 0.1)
+    assert fake.rx_size == (1 << 20 if windows else None)
+    assert log.UART_RX_BUFFER_SIZE >= 1 << 20
