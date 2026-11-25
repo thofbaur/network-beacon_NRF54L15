@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 import time
@@ -418,6 +419,14 @@ class LogOutput:
         for line in message.output_lines:
             self._file.write(f"{timestamp},ID: {message.beacon_id},{line}\n")
         self._file.flush()
+
+    def sync(self) -> None:
+        """Force the written lines onto the disk (dsa_station acks a batch
+        only after this returns)."""
+        if self._file is None:
+            raise RuntimeError("Log output is not open.")
+        self._file.flush()
+        os.fsync(self._file.fileno())
 
     def close(self) -> None:
         if self._file is not None:

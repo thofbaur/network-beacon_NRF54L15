@@ -307,9 +307,15 @@ static void mtu_exchange_cb(struct bt_conn *conn, uint8_t att_err,
 static void request_connection_params(struct bt_conn *conn)
 {
 	int err;
+	/* 1M, not 2M: about 4-5 dB more sensitive, and the readout rate is set
+	 * by the ack round trip per batch (two connection intervals), not by
+	 * the PHY. Bench 2026-11-25: with 2M a laptop central lost the link
+	 * at -12 dBm beacon TX power, with 1M it read a full store at -20 dBm
+	 * (DECISIONS.md 2026-11-25, Q10).
+	 */
 	const struct bt_conn_le_phy_param phy = {
-		.pref_tx_phy = BT_GAP_LE_PHY_2M,
-		.pref_rx_phy = BT_GAP_LE_PHY_2M,
+		.pref_tx_phy = BT_GAP_LE_PHY_1M,
+		.pref_rx_phy = BT_GAP_LE_PHY_1M,
 	};
 	const struct bt_conn_le_data_len_param data_len = {
 		.tx_max_len = BT_GAP_DATA_LEN_MAX,
@@ -323,7 +329,7 @@ static void request_connection_params(struct bt_conn *conn)
 	};
 
 	printk("Requesting maximum NUS TX connection parameters\n");
-	printk("Requested PHY: TX=2M RX=2M\n");
+	printk("Requested PHY: TX=1M RX=1M\n");
 	printk("Requested data length: tx_max_len=%u tx_max_time=%u\n",
 	       data_len.tx_max_len, data_len.tx_max_time);
 	printk("Requested connection interval: %u-%u units, latency=%u, timeout=%u units\n",

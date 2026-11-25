@@ -151,11 +151,14 @@ static void request_link_throughput_updates(struct bt_conn *conn)
 #endif
 
 #if defined(CONFIG_BT_USER_PHY_UPDATE)
-	err = bt_conn_le_phy_update(conn, BT_CONN_LE_PHY_PARAM_2M);
+	/* 1M, as the beacon requests it (Release 2.0, Q10): more range, the
+	 * readout rate is set by the ack round trip, not by the PHY.
+	 */
+	err = bt_conn_le_phy_update(conn, BT_CONN_LE_PHY_PARAM_1M);
 	if (err) {
-		LOG_WRN("LE 2M PHY update request failed (err %d)", err);
+		LOG_WRN("LE 1M PHY update request failed (err %d)", err);
 	} else {
-		LOG_INF("LE 2M PHY update requested");
+		LOG_INF("LE 1M PHY update requested");
 	}
 #else
 	LOG_INF("LE PHY update not requested; CONFIG_BT_USER_PHY_UPDATE=n");

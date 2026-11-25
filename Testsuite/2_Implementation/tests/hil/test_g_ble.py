@@ -1,4 +1,4 @@
-"""G1-G15 - hardware tests with DK A and the computer's Bluetooth adapter.
+"""G1-G17 - hardware tests with DK A and the computer's Bluetooth adapter.
 
 DK A runs the hil beacon build (Network_Beacon_nrf54 + dsa_dev.conf +
 2_Implementation/configs/hil.conf): after every reset it holds 500 synthetic contacts
@@ -455,3 +455,52 @@ def test_g15_reset_keeps_every_full_block(lab, nearby):
         f"timers twice 1..{k} (prefix: {k is not None}), expected about 1..{flushed}: boot 1's "
         f"flushed blocks lost or its RAM part kept; real contacts left out {real[:10]}")
     assert result.finished
+
+
+STATION_LINE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},ID: (\d+),(.*)$")
+STATION_CONTACT = re.compile(r"^ID2: (\d+), Timer: (\d+), RSSI: (-\d+)$")
+
+
+@pytest.mark.ble
+def test_g16_laptop_station_reads_out_and_drains(hil_beacon, nearby, tmp_path):
+    """Q10/B8: dsa_station (Base and logger on the laptop) reads DK A like
+    the Base: Status line, all contacts and self-reports in the log format
+    of dsa_logger, `Transfer complete`; the store is empty afterwards."""
+    import asyncio
+
+    from repo import dsa_station
+
+    station = dsa_station()
+    log = station.LogOutput(tmp_path)
+    log.open()
+    a = hil_beacon.boards.dk_a.beacon_id
+    try:
+        results = asyncio.run(station.run_station(log, level=1, target=a, readouts=1, scan_timeout=60))
+    finally:
+        log.close()
+    assert len(results) == 1 and results[0].finished, f"readout did not finish: {results}"
+    lines = log.path.read_text(encoding="utf-8").splitlines()
+    parsed = [STATION_LINE.match(line) for line in lines]
+    assert all(parsed), f"lines not in the log format: {[l for l, m in zip(lines, parsed) if not m][:3]}"
+    assert {m.group(1) for m in parsed} == {str(a)}
+    text = [m.group(2) for m in parsed]
+    assert text[0].startswith("Status: ") and text[-1] == "Transfer complete. Disconnecting"
+    contacts = [tuple(int(x) for x in c.groups()) for c in map(STATION_CONTACT.match, text) if c]
+    own = nearby.own(contacts)
+    problems = synthetic.check_complete(own, N)
+    assert not problems, "; ".join(problems)
+    assert sum(t.startswith("Self-report time: ") for t in text) == synthetic.HIL_SELF_REPORTS
+    assert results[0].rejected == 0 and results[0].unacked == 0
+    time.sleep(2)
+    second = full_readout(hil_beacon)
+    assert nearby.own(second.contacts) == [] and second.self_reports == [], "store not drained"
+
+
+@pytest.mark.ble
+def test_g17_readout_runs_on_1m_phy(hil_beacon, nearby):
+    """Q10: the beacon requests 1M PHY (range); the laptop central accepts it."""
+    hil_beacon.dut_a.clear()
+    result = full_readout(hil_beacon)
+    assert result.finished and len(nearby.own(result.contacts)) == N
+    m = hil_beacon.dut_a.wait_for(r"PHY updated: TX=(\d+) RX=(\d+)", timeout=5)
+    assert (m.group(1), m.group(2)) == ("1", "1"), f"PHY TX={m.group(1)} RX={m.group(2)}, expected 1M (1)"

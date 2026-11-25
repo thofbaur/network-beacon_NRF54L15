@@ -67,12 +67,12 @@ clean checkout. Build output is regenerated in `.build/` (git-ignored).
 | Class | Tests | Runs on | Automated | When |
 |---|---|---|---|---|
 | A Static checks | A1 protocol constants, A2 ID table, A3 ID generator/workflow, A4 partitions, A5 traceability | any OS | ✅ | every commit |
-| B Logger / Scan_New_Tags | B1 decoders, B2 all 256 IDs, B3 stream resync, B4 log format, B5 read_tags, B6 robustness | any OS | ✅ | every commit |
+| B Logger / Scan_New_Tags | B1 decoders, B2 all 256 IDs, B3 stream resync, B4 log format, B5 read_tags, B6 robustness, B7 laptop station | any OS | ✅ | every commit |
 | C Firmware on the PC | C1 flash store, C2 RAM ring, C3 network, C4 self-report/eco, C5 param storage, C6 device, C7 Base parser, C8 motion, C9 radio, C10 LED, C11 battery | any OS + C compiler | ✅ | every commit |
 | D Contracts | D1 Base vs logger, D2 encoder round trip, D3 Control encoding | any OS | ✅ | every commit |
 | E Builds | E1 beacon, E2 other apps, E3 release guard | nRF Connect SDK | ✅ | every PR |
 | F DK A | F1 storage on target, F2 boot smoke, F3 drift (RTT, ms resolution; no tag on Debug out), F4 watchdog, F5 contact flush time up to a full store | DK A | ⚙️ | before release |
-| G DK A + Bluetooth | G1–G15 advertisement, readout, interruptions, resets, update, full storage, open readout, `finished`, end of the link, block flush | DK A + adapter | ⚙️ | before release |
+| G DK A + Bluetooth | G1–G17 advertisement, readout, interruptions, resets, update, full storage, open readout, `finished`, end of the link, block flush, laptop station, 1M PHY | DK A + adapter | ⚙️ | before release |
 | H DK A + DK B | H1–H14 commands, eco, contacts, Base chain, scanner, concurrency, several beacons, detection rate, `finished` through the Base, logger stall | 2 DKs | ⚙️ | before release |
 | I Tag | I1–I10 | tags + lab | 👤 / 👤→✅ | before deployment |
 

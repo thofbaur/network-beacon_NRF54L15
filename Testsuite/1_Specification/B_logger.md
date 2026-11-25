@@ -152,3 +152,35 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b6_lost_port_is_reported_as_error` | `main([])` with one frame then `OSError` | Return code 1. **Fails today:** unhandled `OSError`. |
 | `test_b6_disk_write_failure_is_not_silent` | One frame; `write_message` raises `OSError(28, "No space left on device")` | `OSError` raised, input closed. |
 | `test_b6_uart_requests_large_receive_buffer[windows\|posix]` | `UartInput("COM6", 115200).open()` with a fake pyserial, with and without `set_buffer_size` (Windows / POSIX) | Port opened with 115200 baud, timeout 0.1 s; on Windows a receive buffer of 1 MB requested (S4, H14), on POSIX nothing requested. |
+
+---
+
+### B7 – Laptop station (Base and logger on the laptop, Q10)
+
+| | |
+|---|---|
+| What is tested | `Network_Logger+BT_PC/dsa_station.py`: advertisement filter, one readout over a link, the station loop. |
+| Input signal | `FakeLink`: plays the beacon's side of a readout (on `"st"` it sends TIME_CONTACTS_VOLTAGE, then each batch after the ack of the previous one, then `finished`; optionally drops the link, fails the ack write or stays silent). `FakeScanner`: replays advertisements to the scan callback. Advertisements as bleak delivers them (manufacturer data: first two bytes as company ID). |
+| Implementation | `2_Implementation/tests/logger/test_b7_station.py` |
+| Automated | ✅ every commit (no Bluetooth adapter needed) |
+
+| Case | Input | Expected result |
+|---|---|---|
+| `test_b7_parse_advert_reads_id_and_status` | `DSA`, manufacturer data `30 20 15` | ID 48, radio 0x20, network 0x15, level 5. |
+| `test_b7_parse_advert_rejects_others[...]` | Name `DSZ` or none; manufacturer data missing, 2 or 4 bytes | Not a beacon. |
+| `test_b7_dsl_is_accepted` | `DSL` | Accepted (as the Base's name list). |
+| `test_b7_should_read[...]` | Network status 0x03/0x02/0x87/0x70 against level 3 or 1; target ID 48 or 49 | Read only at level ≥ threshold (low nibble only) and matching target. |
+| `test_b7_full_readout_log_lines` | TCV, DATA (3), SELF_REPORT (2), ECO_LOG (1), `finished` | `Status: 32`, TCV lines, 3 contacts, 2 self-reports, 1 eco session, `Transfer complete. Disconnecting`, all with the advertised ID; the station disconnects. |
+| `test_b7_acks_match_batches` | as above | Acks `AC 02 03`, `AC 06 02`, `AC 07 01`. |
+| `test_b7_batch_is_on_disk_before_its_ack` | as above | For every ack: the batch's lines were written and synced before it. |
+| `test_b7_status_line_comes_before_start` | as above | `Status` logged before `"st"` is written. |
+| `test_b7_empty_data_batch_is_acked_without_lines` | `02 00`, `finished` | Acked, no contact line. |
+| `test_b7_invalid_notification_is_neither_logged_nor_acked[...]` | DATA count 2 with one record; DATA without count; flag 0x42 | Rejected, no line, no ack (the beacon keeps the batch); idle timeout. |
+| `test_b7_link_lost_mid_transfer` | The beacon drops the link after the DATA batch | 3 contacts logged; no self-reports; not finished. |
+| `test_b7_ack_failure_is_counted_as_unacked` | Ack write fails | Lines on disk, counted as unacked (sent again next time). |
+| `test_b7_idle_timeout_ends_the_link` | No notification after `"st"` | Idle timeout, the station disconnects. |
+| `test_b7_summary_line` | as the full readout | `ID 48: 3 contacts, of 3 reported, 2 self-reports, 1 eco sessions, …, finished`. |
+| `test_b7_scan_returns_first_matching_beacon` | Level 1, a `DSZ` with level 9, level 4 (threshold 3) | The level-4 beacon. |
+| `test_b7_scan_times_out` | Only a level-1 beacon | None after the timeout. |
+| `test_b7_station_reads_beacons_in_turn_and_retries_failed_connects` | Three scans (ID 1, 1, 2); the first connect fails with the Windows abort error | Readouts of ID 1 and 2, both finished; the failure reported; a fresh scan for each readout. |
+| `test_b7_log_file_format_and_sync` | A readout into the real `LogOutput` | 10 lines in the B4 format with ID 7. |

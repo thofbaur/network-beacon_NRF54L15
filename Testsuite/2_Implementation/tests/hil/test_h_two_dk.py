@@ -271,9 +271,13 @@ def test_h9_base_reads_several_beacons(lab, require_base_autostart):
     if not lab.boards.tag_ids:
         pytest.skip("no tags listed in boards.toml [tags]")
     lab.ensure_a(firmware.beacon_hil())
-    lab.reset_a()
     lab.ensure_b(firmware.base_hil(255))  # 255: any beacon
     with lab.dk_b_uart(BaseLink) as base:
+        # Reset DK A only now: the Base autostarts after flashing and would
+        # read DK A's 500 contacts (about 2 s) before the UART is open. No
+        # wait for the fill line: with the Base reading at once, the RTT log
+        # is too busy for it (as base_readouts_after_reset).
+        lab.reset_a(wait_for=None)
         for beacon_id in [lab.boards.dk_a.beacon_id, *lab.boards.tag_ids]:
             transfer = base.wait_finished(beacon_id, timeout=600)
             assert contacts_from_base(transfer), f"no contacts from beacon {beacon_id}"

@@ -112,3 +112,29 @@ def test_a1_status_byte_fields_are_disjoint(header):
     eco = header["ECO_MODE_MASK"]
     assert (data, battery, eco) == (0x0F, 0x70, 0x80)
     assert data & battery == battery & eco == data & eco == 0
+
+
+def test_a1_laptop_station_matches_base(header):
+    """dsa_station (Q10) does the Base's job: same ack magic, accepted
+    names, idle timeout and disconnect delay after finished."""
+    from repo import dsa_station
+
+    station = dsa_station()
+    radio = read_text(BASE_SRC / "radio.c")
+    nus = read_text(BASE_SRC / "nus.c")
+    assert station.ACK_MAGIC == header["DSA_NUS_ACK_MAGIC"]
+    names = re.search(r"dsa_allowed_adv_names\[\] = \{(.*?)\};", radio, re.S).group(1)
+    assert tuple(re.findall(r'"(\w+)"', names)) == station.DEFAULT_NAMES
+    idle = int(re.search(r"#define NUS_RX_IDLE_TIMEOUT K_SECONDS\((\d+)\)", nus).group(1))
+    assert station.IDLE_TIMEOUT_S == idle
+    delay = int(re.search(r"#define DSA_FINISH_DISCONNECT_DELAY K_MSEC\((\d+)\)", radio).group(1))
+    assert station.FINISH_DISCONNECT_DELAY_S == delay / 1000
+    assert station.MANUFACTURER_PAYLOAD_LEN == 3 and station.DATA_LEVEL_MASK == header["DATA_LEVEL_MASK"]
+
+
+def test_a1_laptop_station_uses_the_nus_uuids():
+    import ble
+    from repo import dsa_station
+
+    station = dsa_station()
+    assert (station.NUS_RX, station.NUS_TX) == (ble.NUS_RX, ble.NUS_TX)

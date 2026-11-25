@@ -167,3 +167,19 @@ hides addresses).
 | Input | Image with 2 000 synthetic contacts (`CONFIG_DSA_DEV_SYNTHETIC_CONTACT_COUNT`), flashed with `--erase` and drained; reset, collect the RTT log 5 s (flushed entries from the `Flushed` lines); reset; full readout |
 | Implementation | `test_g15_reset_keeps_every_full_block` |
 | Expected result | Boot 1 flushed 1 608 contacts (two blocks); the readout has timers 1..1 608 twice (boot 1 from flash, boot 2) and 1 609..2 000 once (boot 1's RAM part is lost); real contacts of a tag in range may take the place of synthetic ones in the first block (as G8); no corrupted record; `finished`. |
+
+### G16 – Laptop station reads out and drains (Q10)
+
+| | |
+|---|---|
+| Input | `dsa_station.run_station` (level 1, target DK A, one readout) on the computer's adapter, log into a temporary folder; then a full readout with `ble.readout` |
+| Implementation | `test_g16_laptop_station_reads_out_and_drains` |
+| Expected result | The readout finishes; every log line in the dsa_logger format with DK A's ID; first line `Status: …`, last `Transfer complete. Disconnecting`; all 500 synthetic contacts and 10 self-reports; nothing rejected, nothing unacked; the second readout has no own contacts and no self-reports. |
+
+### G17 – Readout on 1M PHY (Q10)
+
+| | |
+|---|---|
+| Input | Full readout; RTT log of DK A |
+| Implementation | `test_g17_readout_runs_on_1m_phy` |
+| Expected result | All 500 contacts and `finished`; the beacon logs `PHY updated: TX=1 RX=1` (1M; bench 2026-11-25: 2M lost the link to the laptop at −12 dBm beacon TX power, 1M read a full store at −20 dBm). |

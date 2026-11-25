@@ -25,6 +25,7 @@ CONTROL = REPO / "Network_Control_nrf54"
 SCAN_TAGS = REPO / "Scan_New_Tags"
 SHARED = REPO / "shared"
 LOGGER_DIR = REPO / "Network_Logger"
+STATION_DIR = REPO / "Network_Logger+BT_PC"
 COMMON_INCLUDE = SHARED / "common_include.h"
 RADIO_IDS_C = BEACON_SRC / "radio_ids.c"
 DECISIONS = BEACON / "DECISIONS.md"
@@ -49,6 +50,11 @@ def load_module(path: Path, name: str | None = None) -> ModuleType:
 
 def dsa_logger() -> ModuleType:
     return load_module(LOGGER_DIR / "dsa_logger.py", "dsa_logger")
+
+
+def dsa_station() -> ModuleType:
+    dsa_logger()  # imported by name inside dsa_station
+    return load_module(STATION_DIR / "dsa_station.py", "dsa_station")
 
 
 def firmware_unit_build() -> ModuleType:

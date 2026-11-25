@@ -12,7 +12,7 @@ repository, read as they are at test time.
 
 | | |
 |---|---|
-| What is tested | The NUS protocol constants are identical in `shared/common_include.h` (beacon and Base), the Base parser `Network_Base_nrf54/src/message_parser.c`, the beacon entry sizes (`network.h`, `self_report.h`, `eco_log.h`) and `Network_Log+Postprocessing/dsa_logger.py`. |
+| What is tested | The NUS protocol constants are identical in `shared/common_include.h` (beacon and Base), the Base parser `Network_Base_nrf54/src/message_parser.c`, the beacon entry sizes (`network.h`, `self_report.h`, `eco_log.h`) and `Network_Logger/dsa_logger.py`; the laptop station `Network_Logger+BT_PC/dsa_station.py` against the Base. |
 | Inputs | `shared/common_include.h`, `Network_Base_nrf54/src/message_parser.c`, `Network_Base_nrf54/prj.conf`, `Network_Beacon_nrf54/src/{network.h, self_report.h, eco_log.h, nus.c}`, module `dsa_logger.py` (imported) |
 | Requirements | Python, pytest |
 | Automated | ✅ every commit |
@@ -30,6 +30,8 @@ repository, read as they are at test time.
 | `test_a1_logger_frame_limit_matches_base_mtu` | Logger `MAX_NUS_RAW_PAYLOAD_LEN`; `CONFIG_BT_L2CAP_TX_MTU` in Base `prj.conf` | Both 247. |
 | `test_a1_finished_marker_matches` | Text of beacon `nus.c` and Base `message_parser.c`; logger `DSA_CONTROL_FINISHED_PAYLOAD` | All contain / use `"finished"`. |
 | `test_a1_status_byte_fields_are_disjoint` | `DATA_LEVEL_MASK`, `BATTERY_LEVEL_MASK`, `ECO_MODE_MASK` | `0x0F`, `0x70`, `0x80`, no overlap (DECISIONS 2026-08-05). |
+| `test_a1_laptop_station_matches_base` | `dsa_station.py` constants; Base `radio.c` (`dsa_allowed_adv_names`, `DSA_FINISH_DISCONNECT_DELAY`), `nus.c` (`NUS_RX_IDLE_TIMEOUT`); header | Same ack magic, names `DSA`, `DSL`, idle timeout 10 s, disconnect 50 ms after `finished`, 3-byte manufacturer data, level mask `0x0F` (Q10). |
+| `test_a1_laptop_station_uses_the_nus_uuids` | `dsa_station.NUS_RX/NUS_TX`; `hil/ble.py` | Identical UUIDs. |
 
 ---
 

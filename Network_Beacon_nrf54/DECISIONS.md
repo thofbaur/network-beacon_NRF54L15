@@ -442,3 +442,15 @@ the rest of one block. Each block records its sequence and boot number for
 a later export (Q14). The format changed without migration: beacons are
 read out before the update to 2.0. Settings stay on NVS.
 
+## 2026-11-25: Readout Requests 1M PHY Instead Of 2M (Q10)
+
+The beacon asks for 1M PHY after a connection (`request_connection_params()`,
+`nus.c`), and the DK Base asks for the same. The readout rate is set by the
+ack round trip per batch (two connection intervals), not by the PHY: a
+laptop central read a full store (217 491 contacts) in 149 s on 1M and
+150 s on 2M. 1M is about 4-5 dB more sensitive. Bench 2026-11-25 with the
+beacon's TX power lowered to simulate distance: with 2M the laptop lost the
+link at -12 and -16 dBm and could not connect at -20 dBm; with 1M it read
+the full store at all three (at -20 dBm in 225 s). The laptop Base
+(`Network_Logger+BT_PC/dsa_station.py`) cannot choose the PHY on Windows, so the
+beacon decides it.

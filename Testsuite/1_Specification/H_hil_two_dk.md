@@ -111,7 +111,7 @@ n; 2026-11-24) starts scanning at boot with `CONFIG_DSA_READOUT_LEVEL`;
 
 | | |
 |---|---|
-| Input | DK A (hil build) + tags from `boards.toml [tags]` (hil builds) in range; DK B = Base with target 255 (any); Base UART captured up to 600 s per beacon |
+| Input | DK A (hil build) + tags from `boards.toml [tags]` (hil builds) in range; DK B = Base with target 255 (any); Base UART opened, then DK A reset (the Base autostarts after flashing and would otherwise read DK A before the UART is open, seen 2026-11-25); Base UART captured up to 600 s per beacon |
 | Requirements | Tags |
 | Implementation | `test_h9_base_reads_several_beacons` |
 | Expected result | A completed transfer with contacts from DK A and every listed tag. |
