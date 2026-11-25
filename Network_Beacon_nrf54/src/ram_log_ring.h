@@ -8,8 +8,11 @@
 
 /*
  * Generic RAM ring buffer of fixed-size entries, flushed in fixed-size
- * batches to a flash-backed domain once a threshold is reached, with
- * single-owner export (flash-then-RAM) begin/commit/abort semantics.
+ * batches to a flash-backed domain, with single-owner export
+ * (flash-then-RAM) begin/commit/abort semantics. Flush rule (S20): a
+ * batch goes to flash as soon as RAM holds one, while the store has a
+ * free block; while it is full, RAM keeps the entries until
+ * flush_threshold and the flush then replaces the oldest flash block.
  *
  * One struct ram_log_ring instance per domain (self-report, eco log, ...).
  * Each domain owns its own entries/flush_buffer storage, sized to its own
@@ -32,6 +35,10 @@ struct ram_log_ring_config {
 	int (*storage_drop)(uint16_t entry_count, bool *block_retired);
 	int (*storage_sync)(void);
 	int (*storage_get_count)(uint32_t *count);
+	/* *full = no free flash block. NULL = never full. An error counts
+	 * as full (flush only at flush_threshold).
+	 */
+	int (*storage_is_full)(bool *full);
 	/* Used only in printk() text, e.g. "eco log", "self-report". */
 	const char *domain_name;
 };
@@ -57,6 +64,13 @@ struct ram_log_ring {
 	uint16_t flush_read_index;
 	bool export_active;
 	bool flush_active;
+	/* Cached storage_is_full(), refreshed on the storage work queue and
+	 * after an export: push() runs in other contexts and must not touch
+	 * the store.
+	 */
+	bool store_full;
+	/* A central is connected: no flush until the link ends (S20). */
+	bool link_active;
 	enum ram_log_ring_export_source export_source;
 	struct k_work_delayable flush_work;
 };
@@ -73,6 +87,11 @@ int ram_log_ring_export_begin(struct ram_log_ring *ring, uint8_t *buffer,
 int ram_log_ring_export_commit(struct ram_log_ring *ring);
 void ram_log_ring_export_abort(struct ram_log_ring *ring);
 int ram_log_ring_sync(struct ram_log_ring *ring);
+/* S20: no flush while a central is connected (keeps the export and
+ * the flush apart, B7); a block that became due follows when the link
+ * ends. Called from nus.c on connect and disconnect.
+ */
+void ram_log_ring_set_link_active(struct ram_log_ring *ring, bool active);
 int ram_log_ring_get_count(struct ram_log_ring *ring, uint16_t *count);
 
 #endif /* RAM_LOG_RING_H */

@@ -1,4 +1,4 @@
-# F1 - flash_ring_store.c against the real NVS on the nRF54L15 (DK A).
+# F1 - flash_ring_store.c against the real RRAM of the nRF54L15 (DK A).
 # Uses the beacon's own partition layout so the test runs on exactly the
 # partitions the product uses.
 cmake_minimum_required(VERSION 3.20.0)

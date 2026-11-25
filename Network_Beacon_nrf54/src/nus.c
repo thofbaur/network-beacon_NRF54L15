@@ -860,6 +860,13 @@ static struct bt_nus_cb nus_cb = {
 	.send_enabled = nus_send_enabled,
 };
 
+static void set_link_active(bool active)
+{
+	network_set_link_active(active);
+	self_report_set_link_active(active);
+	eco_log_set_link_active(active);
+}
+
 static void connected(struct bt_conn *conn, uint8_t err)
 {
 	struct bt_conn *old_conn;
@@ -886,6 +893,9 @@ static void connected(struct bt_conn *conn, uint8_t err)
 		printk("Replacing previous connection reference\n");
 		bt_conn_unref(old_conn);
 	}
+
+	/* No flush to flash while a central is connected (S20). */
+	set_link_active(true);
 
 	nus_idle_timeout_refresh();
 	request_connection_params(conn);
@@ -924,6 +934,11 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	}
 	atomic_set(&pending_nus_sends, 0);
 	k_sem_give(&nus_sent_sem);
+
+	if (current_ref) {
+		/* The link ended: blocks that became due go to flash (S20). */
+		set_link_active(false);
+	}
 }
 
 static void le_param_updated(struct bt_conn *conn, uint16_t interval,

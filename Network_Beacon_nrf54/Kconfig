@@ -142,18 +142,27 @@ config DSA_NETWORK_STATUS_UPDATE_DELAY_MS
 	range 0 60000
 
 config DSA_NETWORK_FLUSH_THRESHOLD
-	int "RAM contact count that starts flash flushing"
+	int "RAM contact count that overwrites the oldest flash block"
 	default 23700
 	range 1 65535
+	help
+	  A block of contacts goes to flash as soon as RAM holds one
+	  (NETWORK_STORAGE_BLOCK_CONTACTS, S20). While every flash block
+	  holds data, RAM keeps the new contacts up to this count; the
+	  flush then replaces the oldest flash block. The headroom to
+	  DSA_NETWORK_RING_COUNT covers the contacts arriving while that
+	  flush runs.
 
 config DSA_NETWORK_FLASH_SIZE_BYTES
 	hex "Contact flash partition size in bytes"
 	default 0xf1000
 	help
-	  Must match contact_storage's size in pm_static.yml. Bounded by
-	  nRF54L15's real usable flash (0x165000, after FLPR and TF-M's NS
-	  storage reservations) minus the fixed 2-sector NVS minimum each for
-	  self_report_storage, settings_storage, and eco_log_storage, minus
+	  Must match contact_storage's size in pm_static.yml. Holds
+	  FLASH_RING_STORE_SLOT_COUNT() slots of 804 contacts (S22: 242 for
+	  0xf1000). Bounded by nRF54L15's real usable flash (0x165000, after
+	  FLPR and TF-M's NS storage reservations) minus the 2 sectors each
+	  of self_report_storage, settings_storage (NVS minimum) and
+	  eco_log_storage, minus
 	  the tfm/app firmware image partitions (each right-sized to actual
 	  usage plus ~25 kB growth headroom - see pm_static.yml).
 
@@ -278,15 +287,18 @@ config DSA_ECO_LOG_FLUSH_THRESHOLD
 	default 63
 	range 2 65535
 	help
-	  Start moving the oldest eco sessions to flash when this many
-	  sessions are buffered in RAM.
+	  A batch of eco sessions (DSA_ECO_LOG_FLUSH_BATCH) goes to flash
+	  as soon as RAM holds one (S20). While every flash block holds
+	  data, RAM keeps the new sessions up to this count; the flush then
+	  replaces the oldest flash block.
 
 config DSA_ECO_LOG_FLASH_SIZE_BYTES
 	hex "Eco log flash partition size in bytes"
 	default 0x2000
 	help
-	  Size of the fixed flash partition reserved for the eco log. The
-	  partition must contain at least two complete flash sectors.
+	  Size of the fixed flash partition reserved for the eco log, a
+	  ring of slots of one block each (S22: 56 slots of 16 sessions in
+	  0x2000).
 
 config DSA_ECO_LOG_FLUSH_BATCH
 	int "Eco sessions written per flash block"
@@ -319,15 +331,18 @@ config DSA_SELF_REPORT_FLUSH_THRESHOLD
 	default 254
 	range 2 65535
 	help
-	  Start moving the oldest reports to flash when this many reports
-	  are buffered in RAM.
+	  A batch of reports (DSA_SELF_REPORT_FLUSH_BATCH) goes to flash as
+	  soon as RAM holds one (S20). While every flash block holds data,
+	  RAM keeps the new reports up to this count; the flush then
+	  replaces the oldest flash block.
 
 config DSA_SELF_REPORT_FLASH_SIZE_BYTES
 	hex "Self-report flash partition size in bytes"
 	default 0x2000
 	help
-	  Size of the fixed flash partition reserved for self reports. The
-	  partition must contain at least two complete flash sectors.
+	  Size of the fixed flash partition reserved for self reports, a
+	  ring of slots of one block each (S22: 34 slots of 64 reports in
+	  0x2000).
 
 config DSA_SELF_REPORT_FLUSH_BATCH
 	int "Reports written per flash block"

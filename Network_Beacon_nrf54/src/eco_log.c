@@ -40,6 +40,7 @@ static const struct ram_log_ring_config eco_log_cfg = {
 	.storage_drop = eco_log_storage_drop,
 	.storage_sync = eco_log_storage_sync,
 	.storage_get_count = eco_log_storage_get_count,
+	.storage_is_full = eco_log_storage_is_full,
 	.domain_name = "eco log",
 };
 
@@ -128,6 +129,11 @@ int eco_log_export_begin(uint8_t *buffer, uint16_t buffer_len,
 int eco_log_export_commit(void)
 {
 	return ram_log_ring_export_commit(&eco_log_ring);
+}
+
+void eco_log_set_link_active(bool active)
+{
+	ram_log_ring_set_link_active(&eco_log_ring, active);
 }
 
 int eco_log_sync_storage(void)

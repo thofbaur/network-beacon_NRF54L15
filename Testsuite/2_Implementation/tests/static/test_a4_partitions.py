@@ -68,7 +68,7 @@ def test_a4_storage_is_sector_aligned_and_below_ceiling(pm):
     for name in STORAGE:
         part = pm[name]
         assert part["address"] % SECTOR == 0 and part["size"] % SECTOR == 0, name
-        assert part["size"] >= 2 * SECTOR, f"{name}: NVS needs at least two sectors"
+        assert part["size"] >= 2 * SECTOR, f"{name}: at least two sectors (settings: NVS minimum)"
         assert part["address"] + part["size"] <= NONSECURE_CEILING, f"{name} above 0x165000"
 
 

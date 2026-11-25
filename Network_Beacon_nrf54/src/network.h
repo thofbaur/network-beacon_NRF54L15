@@ -18,6 +18,11 @@ int network_contact_export_begin(uint8_t *buffer, uint16_t buffer_len,
 int network_contact_export_commit(void);
 void network_contact_export_abort(void);
 int network_sync_contact_storage(void);
+/* S20: no flush while a central is connected (keeps the export and
+ * the flush apart, B7); a block that became due follows when the link
+ * ends. Called from nus.c on connect and disconnect.
+ */
+void network_set_link_active(bool active);
 #if defined(CONFIG_DSA_DEV_SYNTHETIC_CONTACTS)
 void network_development_validation_append_contact(uint8_t id,
 						   uint32_t uptime_s,

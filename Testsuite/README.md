@@ -72,7 +72,7 @@ clean checkout. Build output is regenerated in `.build/` (git-ignored).
 | D Contracts | D1 Base vs logger, D2 encoder round trip, D3 Control encoding | any OS | ✅ | every commit |
 | E Builds | E1 beacon, E2 other apps, E3 release guard | nRF Connect SDK | ✅ | every PR |
 | F DK A | F1 storage on target, F2 boot smoke, F3 drift (RTT, ms resolution; no tag on Debug out), F4 watchdog, F5 contact flush time up to a full store | DK A | ⚙️ | before release |
-| G DK A + Bluetooth | G1–G14 advertisement, readout, interruptions, resets, update, full storage, open readout, `finished`, end of the link | DK A + adapter | ⚙️ | before release |
+| G DK A + Bluetooth | G1–G15 advertisement, readout, interruptions, resets, update, full storage, open readout, `finished`, end of the link, block flush | DK A + adapter | ⚙️ | before release |
 | H DK A + DK B | H1–H14 commands, eco, contacts, Base chain, scanner, concurrency, several beacons, detection rate, `finished` through the Base, logger stall | 2 DKs | ⚙️ | before release |
 | I Tag | I1–I10 | tags + lab | 👤 / 👤→✅ | before deployment |
 
@@ -144,12 +144,13 @@ Status 2026-10-03: firmware 86.6 % lines / 73.9 % branches / 94.1 % functions; P
 firmware sources together with:
 
 - `shim/` – the Zephyr API subset the firmware uses. Time and work items advance only when a test says so, which makes flush/export orderings reproducible.
-- `fakes/` – an in-RAM NVS that survives simulated reboots and can cut power at any write, a settings store, and recording stand-ins for neighbouring modules.
+- `fakes/` – an in-RAM RRAM (`fake_flash.c`: flash read/write/erase, 16 B write unit, no erase needed, writes counted per line) that survives simulated reboots and can cut power at any write, leaving it torn; a settings store; and recording stand-ins for neighbouring modules.
 - a generated `test_config.h` – from the real `Kconfig`, `dsa.conf`, `dsa_runtime.conf` and `pm_static.yml`, so the production configuration and the firmware's own `BUILD_ASSERT`s are exercised.
 
-The fakes follow the Zephyr NVS/settings semantics of NCS v3.4.2 (unchanged from v3.3.0)
-(`nvs_clear()` unmounts, reads return the stored length, …); F1 checks the
-same behaviour on the real chip.
+The fakes follow the semantics of NCS v3.4.2: the settings fake those of
+Zephyr settings over NVS (reads return the stored length, …), the RRAM fake
+those of the nRF54L RRAM driver (no explicit erase, 16 B write unit); F1
+checks the store on the real chip.
 
 To add a C test: write `MT_TEST(name)` in the matching
 `2_Implementation/firmware_unit/tests/test_cN_*.c`, list it in

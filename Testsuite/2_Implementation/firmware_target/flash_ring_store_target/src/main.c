@@ -1,9 +1,9 @@
 /*
- * F1 - flash_ring_store.c on the real nRF54L15 flash/NVS (DK A).
+ * F1 - flash_ring_store.c on the real nRF54L15 RRAM (DK A).
  *
- * Mirrors the key C1 cases on hardware so the host fake (fake_nvs.c) is
- * validated against real NVS semantics, especially nvs_clear() leaving the
- * file system unmounted. Uses the beacon's contact_storage (production
+ * Mirrors the key C1 cases on hardware so the host fake (fake_flash.c) is
+ * validated against the real RRAM, especially that a slot is overwritten
+ * without an erase (S22). Uses the beacon's contact_storage (production
  * contact configuration) and eco_log_storage (fixed-batch configuration)
  * partitions; their content is erased at the start of every test.
  */
@@ -11,7 +11,6 @@
 #include <string.h>
 
 #include <zephyr/drivers/flash.h>
-#include <zephyr/kvss/nvs.h>
 #include <zephyr/kernel.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/ztest.h>
@@ -44,14 +43,16 @@ void device_set_storage_full(uint32_t domain, bool active)
 
 #define CONTACT_SIZE 5
 #define CONTACT_CAPACITY 804
-#define CONTACT_BLOCKS ((FIXED_PARTITION_SIZE(contact_storage) / 4096) - 2)
+#define CONTACT_BLOCKS \
+	FLASH_RING_STORE_SLOT_COUNT(FIXED_PARTITION_SIZE(contact_storage), CONTACT_CAPACITY, \
+				    CONTACT_SIZE)
 
 static const struct flash_ring_store_config contact_cfg = {
 	.flash_device = FIXED_PARTITION_DEVICE(contact_storage),
 	.offset = FIXED_PARTITION_OFFSET(contact_storage),
 	.partition_size = FIXED_PARTITION_SIZE(contact_storage),
 	.magic = 0x44534143U,
-	.version = 5U,
+	.version = 6U,
 	.entry_size = CONTACT_SIZE,
 	.block_entry_capacity = CONTACT_CAPACITY,
 	.block_count = CONTACT_BLOCKS,
@@ -70,10 +71,10 @@ static const struct flash_ring_store_config batch_cfg = {
 	.offset = FIXED_PARTITION_OFFSET(eco_log_storage),
 	.partition_size = FIXED_PARTITION_SIZE(eco_log_storage),
 	.magic = 0x44534145U,
-	.version = 1U,
+	.version = 2U,
 	.entry_size = 6,
 	.block_entry_capacity = 16,
-	.block_count = FLASH_RING_STORE_BLOCK_COUNT(FIXED_PARTITION_SIZE(eco_log_storage)),
+	.block_count = FLASH_RING_STORE_SLOT_COUNT(FIXED_PARTITION_SIZE(eco_log_storage), 16, 6),
 	.flush_batch = 16,
 	.storage_fault_init = BIT(13),
 	.storage_fault_read = BIT(14),
@@ -115,6 +116,30 @@ static int append(struct flash_ring_store *s, uint32_t first, uint16_t count)
 	return flash_ring_store_append(s, entries, count);
 }
 
+/* Drain everything; every entry must carry the next index. */
+static uint32_t drain_check(struct flash_ring_store *s, uint32_t first)
+{
+	uint32_t n = 0;
+	uint16_t es = s->cfg->entry_size;
+
+	for (;;) {
+		uint16_t written = 0;
+		bool retired;
+
+		zassert_ok(flash_ring_store_peek(s, entries, sizeof(entries), &written));
+		if (written == 0) {
+			return n;
+		}
+		for (uint16_t off = 0; off < written; off += es, n++) {
+			uint32_t idx = entries[off] | ((uint32_t)entries[off + 1] << 8) |
+				       ((uint32_t)entries[off + 2] << 16);
+
+			zassert_equal(idx, (first + n) & 0xFFFFFFU, "entry %u: index %u", n, idx);
+		}
+		zassert_ok(flash_ring_store_drop(s, written / es, &retired));
+	}
+}
+
 static uint32_t count_of(struct flash_ring_store *s)
 {
 	uint32_t count = 0;
@@ -154,23 +179,25 @@ ZTEST(flash_ring_store_target, test_f1_contacts_survive_reboot)
 	zassert_equal(count_of(s), 30, "contacts lost across reset");
 }
 
-ZTEST(flash_ring_store_target, test_f1_nvs_clear_leaves_fs_unmounted)
+ZTEST(flash_ring_store_target, test_f1_rram_slots_overwritten_without_erase)
 {
-	/* Validates the host fake's model of Zephyr NVS. */
-	struct nvs_fs fs = {
-		.flash_device = batch_cfg.flash_device,
-		.offset = batch_cfg.offset,
-		.sector_size = 4096,
-		.sector_count = batch_cfg.partition_size / 4096,
-	};
-	uint8_t value = 1;
+	/* Validates the host fake's model of the RRAM: a slot that holds an
+	 * older block is written over directly, three times round the ring.
+	 */
+	struct flash_ring_store *s = boot(&batch_cfg);
+	uint32_t blocks = 3 * batch_cfg.block_count + 5;
 
-	zassert_ok(nvs_mount(&fs));
-	zassert_equal(nvs_write(&fs, 1, &value, 1), 1);
-	zassert_ok(nvs_clear(&fs));
-	zassert_equal(nvs_write(&fs, 1, &value, 1), -EACCES);
-	zassert_ok(nvs_mount(&fs));
-	zassert_equal(nvs_read(&fs, 1, &value, 1), -ENOENT);
+	for (uint32_t b = 0; b < blocks; b++) {
+		zassert_ok(append(s, b * 16, 16));
+	}
+	s = boot(&batch_cfg);
+	zassert_ok(flash_ring_store_init(s));
+	zassert_equal(count_of(s), batch_cfg.block_count * 16U);
+	zassert_equal(drain_check(s, (blocks - batch_cfg.block_count) * 16),
+		      batch_cfg.block_count * 16U);
+	s = boot(&batch_cfg);
+	zassert_ok(flash_ring_store_init(s));
+	zassert_equal(count_of(s), 0, "retired markers not kept across reboot");
 }
 
 ZTEST(flash_ring_store_target, test_f1_format_change_clears_and_store_usable)
@@ -250,6 +277,16 @@ ZTEST(flash_ring_store_target, test_f1_full_production_contact_capacity)
 	zassert_equal(count_of(s), (CONTACT_BLOCKS - 1) * CONTACT_CAPACITY + 1);
 	zassert_ok(append(s, 0, 1)); /* a partial block discards as well */
 	zassert_equal(count_of(s), (CONTACT_BLOCKS - 2) * CONTACT_CAPACITY + 2);
+	/* Oldest now: block F5_DISCARDS + 2, written over without an erase. */
+	{
+		uint16_t written;
+
+		zassert_ok(flash_ring_store_peek(s, entries, sizeof(entries), &written));
+		zassert_equal(written, CONTACT_CAPACITY * CONTACT_SIZE);
+		zassert_equal(entries[0] | ((uint32_t)entries[1] << 8) |
+				      ((uint32_t)entries[2] << 16),
+			      (F5_DISCARDS + 2) * CONTACT_CAPACITY);
+	}
 }
 
 /* F5 (B18) as in the field: reboots between fills (G11: 53 blocks per boot,
@@ -299,6 +336,8 @@ ZTEST(flash_ring_store_target, test_f1_contact_reboots_and_partial_export)
 	s = boot(&contact_cfg);
 	zassert_ok(flash_ring_store_init(s));
 	zassert_equal(count_of(s), CONTACT_BLOCKS * CONTACT_CAPACITY);
+	zassert_equal(drain_check(s, (n - CONTACT_BLOCKS) * CONTACT_CAPACITY),
+		      CONTACT_BLOCKS * CONTACT_CAPACITY);
 }
 
 ZTEST_SUITE(flash_ring_store_target, NULL, NULL, before, NULL, NULL);

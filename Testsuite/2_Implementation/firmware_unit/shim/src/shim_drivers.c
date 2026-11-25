@@ -3,8 +3,6 @@
 #include <zephyr/drivers/flash.h>
 #include <zephyr/drivers/gpio.h>
 
-#include "fake_nvs.h"
-
 static struct device_state generic_state = { .initialized = true };
 struct device shim_generic_device = { .name = "shim-generic",
 				      .ready = true,
@@ -190,8 +188,6 @@ int adc_read(const struct device *dev, const struct adc_sequence *sequence)
 /* ---- flash ------------------------------------------------------------- */
 static size_t flash_page_size = 4096;
 static int flash_page_info_err;
-static int flash_erase_err;
-static int flash_erases;
 
 void shim_flash_set_page_size(size_t size)
 {
@@ -201,16 +197,6 @@ void shim_flash_set_page_size(size_t size)
 void shim_flash_set_page_info_error(int err)
 {
 	flash_page_info_err = err;
-}
-
-void shim_flash_set_erase_error(int err)
-{
-	flash_erase_err = err;
-}
-
-int shim_flash_erase_count(void)
-{
-	return flash_erases;
 }
 
 int flash_get_page_info_by_offs(const struct device *dev, off_t offset,
@@ -223,16 +209,5 @@ int flash_get_page_info_by_offs(const struct device *dev, off_t offset,
 	info->size = flash_page_size;
 	info->start_offset = offset - (offset % (off_t)flash_page_size);
 	info->index = (uint32_t)(offset / (off_t)flash_page_size);
-	return 0;
-}
-
-int flash_erase(const struct device *dev, off_t offset, size_t size)
-{
-	ARG_UNUSED(dev);
-	flash_erases++;
-	if (flash_erase_err) {
-		return flash_erase_err;
-	}
-	fake_nvs_erase_range(offset, size);
 	return 0;
 }

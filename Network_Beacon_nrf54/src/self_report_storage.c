@@ -9,17 +9,13 @@
 
 #define SELF_REPORT_STORAGE_PARTITION self_report_storage
 #define SELF_REPORT_STORAGE_MAGIC 0x44534152U
-#define SELF_REPORT_STORAGE_VERSION 3U
+#define SELF_REPORT_STORAGE_VERSION 4U /* slot ring on RRAM (S22) */
 
 BUILD_ASSERT(FIXED_PARTITION_SIZE(SELF_REPORT_STORAGE_PARTITION) ==
 	     CONFIG_DSA_SELF_REPORT_FLASH_SIZE_BYTES,
-	     "Self-report NVS partition size mismatch");
-BUILD_ASSERT((CONFIG_DSA_SELF_REPORT_FLASH_SIZE_BYTES %
-	      FLASH_RING_STORE_SECTOR_SIZE) == 0,
-	     "Self-report NVS partition must contain whole sectors");
-BUILD_ASSERT(CONFIG_DSA_SELF_REPORT_FLASH_SIZE_BYTES >=
-	     (2U * FLASH_RING_STORE_SECTOR_SIZE),
-	     "Self-report NVS partition must contain at least two sectors");
+	     "Self-report partition size mismatch");
+BUILD_ASSERT(SELF_REPORT_STORAGE_BLOCK_COUNT > 0,
+	     "Self-report partition must hold at least one block slot");
 BUILD_ASSERT(CONFIG_DSA_SELF_REPORT_FLUSH_BATCH <=
 	     SELF_REPORT_STORAGE_BLOCK_ENTRIES,
 	     "Self-report flush batch exceeds flash block");
@@ -32,7 +28,7 @@ static const struct flash_ring_store_config self_report_cfg = {
 	.version = SELF_REPORT_STORAGE_VERSION,
 	.entry_size = SELF_REPORT_ENTRY_SIZE,
 	.block_entry_capacity = SELF_REPORT_STORAGE_BLOCK_ENTRIES,
-	.block_count = FLASH_RING_STORE_BLOCK_COUNT(CONFIG_DSA_SELF_REPORT_FLASH_SIZE_BYTES),
+	.block_count = SELF_REPORT_STORAGE_BLOCK_COUNT,
 	.flush_batch = CONFIG_DSA_SELF_REPORT_FLUSH_BATCH,
 	.storage_fault_init = STORAGE_FAULT_SELF_REPORT_INIT,
 	.storage_fault_read = STORAGE_FAULT_SELF_REPORT_READ,
@@ -86,6 +82,11 @@ int self_report_storage_drop(uint16_t report_count, bool *block_retired)
 int self_report_storage_sync(void)
 {
 	return flash_ring_store_sync(&self_report_store);
+}
+
+int self_report_storage_is_full(bool *full)
+{
+	return flash_ring_store_is_full(&self_report_store, full);
 }
 
 int self_report_storage_get_count(uint32_t *count)

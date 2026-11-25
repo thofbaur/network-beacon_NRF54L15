@@ -8,29 +8,18 @@
 
 #define NETWORK_STORAGE_PARTITION contact_storage
 #define NETWORK_STORAGE_MAGIC 0x44534143U
-#define NETWORK_STORAGE_VERSION 5U
+#define NETWORK_STORAGE_VERSION 6U /* 6: slot ring on RRAM (S22) */
 
-BUILD_ASSERT((NETWORK_STORAGE_BLOCK_DATA_LEN % NETWORK_STORAGE_CONTACT_SIZE) == 0,
-	     "Contact NVM block payload must fit whole contacts");
 BUILD_ASSERT(FIXED_PARTITION_SIZE(NETWORK_STORAGE_PARTITION) ==
 	     NETWORK_STORAGE_TOTAL_BYTES,
-	     "Contact NVM reservation must match contact_storage partition size");
-BUILD_ASSERT((NETWORK_STORAGE_TOTAL_BYTES % NETWORK_STORAGE_SECTOR_BYTES) == 0,
-	     "Contact NVM reservation must contain whole flash sectors");
+	     "Contact flash reservation must match contact_storage partition size");
 BUILD_ASSERT(NETWORK_STORAGE_BLOCK_COUNT > 0,
-	     "Contact NVM reservation must contain more than the reserved sectors");
-BUILD_ASSERT(FLASH_RING_STORE_BLOCK_SIZE(NETWORK_STORAGE_BLOCK_CONTACTS,
-					 NETWORK_STORAGE_CONTACT_SIZE) <=
-	     NETWORK_STORAGE_BLOCK_BYTES,
-	     "Contact NVM block must leave room for NVS bookkeeping");
+	     "Contact partition must hold at least one block slot");
+BUILD_ASSERT(NETWORK_STORAGE_BLOCK_COUNT <= UINT16_MAX,
+	     "Contact block slots must fit the 16-bit block count");
 
-/* Unlike self-report/eco log, contacts pack one large variable-length block
- * per sector rather than several small fixed-size blocks per sector, so
- * block_count and the reserved-sector count are computed here (via
- * network_storage.h's own macros) rather than via
- * FLASH_RING_STORE_BLOCK_COUNT(). flush_batch is 0: network.c's flush
- * handler writes a variable amount up to capacity (MIN(capacity,
- * available)), not a fixed batch size.
+/* flush_batch is 0: network.c's flush handler writes a variable amount up
+ * to capacity (MIN(capacity, available)), not a fixed batch size.
  */
 static const struct flash_ring_store_config network_cfg = {
 	.flash_device = FIXED_PARTITION_DEVICE(NETWORK_STORAGE_PARTITION),
@@ -107,6 +96,16 @@ int network_storage_drop(uint16_t bytes_to_drop)
 int network_storage_get_contact_count(uint32_t *count)
 {
 	return flash_ring_store_get_count(&network_store, count);
+}
+
+bool network_storage_is_full(void)
+{
+	bool full;
+
+	/* An unreadable store counts as full: the RAM then flushes only at
+	 * its threshold, as before S20, instead of retrying every block.
+	 */
+	return flash_ring_store_is_full(&network_store, &full) != 0 || full;
 }
 
 int network_storage_sync(void)

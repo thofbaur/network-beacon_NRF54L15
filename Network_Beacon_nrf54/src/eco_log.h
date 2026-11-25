@@ -13,6 +13,11 @@ int eco_log_export_begin(uint8_t *buffer, uint16_t buffer_len,
 int eco_log_export_commit(void);
 void eco_log_export_abort(void);
 int eco_log_sync_storage(void);
+/* S20: no flush while a central is connected (keeps the export and
+ * the flush apart, B7); a block that became due follows when the link
+ * ends. Called from nus.c on connect and disconnect.
+ */
+void eco_log_set_link_active(bool active);
 int eco_log_get_count(uint16_t *count);
 
 #endif /* ECO_LOG_H */

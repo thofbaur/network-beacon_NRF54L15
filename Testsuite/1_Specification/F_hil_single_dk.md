@@ -17,7 +17,7 @@ advertisement and readout data.
 
 | | |
 |---|---|
-| What is tested | `flash_ring_store.c` on the nRF54L15's real NVS, using the beacon's own `pm_static.yml` partitions. Validates the NVS model of the host fake (C1). |
+| What is tested | `flash_ring_store.c` on the nRF54L15's real RRAM, using the beacon's own `pm_static.yml` partitions. Validates the RRAM model of the host fake (C1): slots are written over without an erase (S22). |
 | Input | Image `2_Implementation/firmware_target/flash_ring_store_target` (ztest, `PM_STATIC_YML_FILE` = beacon's `pm_static.yml`), flashed to DK A; one reset; before every ztest case `contact_storage` and `eco_log_storage` are erased. "Reboot" inside a case = re-initialising the store struct with the flash content kept. |
 | Requirements | DK A |
 | Automated | ⚙️ before release |
@@ -28,11 +28,11 @@ advertisement and readout data.
 |---|---|---|
 | `test_f1_fixed_batch_entries_survive_reboot` | Eco-log store: 2 blocks × 16 entries; re-init | Count 32. |
 | `test_f1_contacts_survive_reboot` | Contact store (`flush_batch = 0`): 10 + 20 entries; re-init | Init 0, count 30. (finding 1). |
-| `test_f1_nvs_clear_leaves_fs_unmounted` | Mount, write id 1, `nvs_clear()`, write, remount, read | Write after clear `-EACCES`; read after remount `-ENOENT`. |
-| `test_f1_format_change_clears_and_store_usable` | 16 entries with version − 1; re-init with current version; append 16 | Init 0, count 0, append works. (finding 1). |
+| `test_f1_rram_slots_overwritten_without_erase` | Eco-log store: 3 × block_count + 5 blocks of 16; re-init; drain; re-init | Count = block_count × 16; the drain returns the newest block_count blocks in order (every slot written over three times without an erase); after the next re-init count 0 (retired markers kept). |
+| `test_f1_format_change_clears_and_store_usable` | 16 entries with version − 1; re-init with current version; append 16 | Init 0, count 0 (old blocks ignored), append works. (finding 1). |
 | `test_f1_full_store_discards_oldest_block` | Eco-log store: block_count + 2 blocks | Count = block_count × 16. |
-| `test_f1_full_production_contact_capacity` | 239 blocks × 804 contacts, then 50 more full blocks; re-init; drop 804 (retires the oldest block); 1 contact; 1 more contact. Every append, the re-init and the drop are timed and logged for F5. | Count 192156, storage-full not reported; after the 50 discards still 192156, storage-full reported (B2); after re-init count unchanged and storage-full reported again; after the drop 191352, block retired; after the first contact 191353 (nothing discarded); after the second 190551 (the oldest block discarded). |
-| `test_f1_contact_reboots_and_partial_export` | Contact store: 5 × (53 blocks, re-init) without export; drop 100 blocks, sync; 150 blocks; re-init. Every append is timed and logged for F5. | After the 5 boots count 192156 and storage-full reported (265 blocks written); after the export 111756; after the refill and after the re-init 192156. |
+| `test_f1_full_production_contact_capacity` | 242 blocks × 804 contacts, then 50 more full blocks; re-init; drop 804 (retires the oldest block); 1 contact; 1 more contact; peek. Every append, the re-init and the drop are timed and logged for F5. | Count 194568, storage-full not reported; after the 50 discards still 194568, storage-full reported (B2); after re-init count unchanged and storage-full reported again (loss flag); after the drop 193764, block retired; after the first contact 193765 (nothing discarded); after the second 192963 (the oldest block discarded); the oldest block now is block 52 (written over its slot without an erase). |
+| `test_f1_contact_reboots_and_partial_export` | Contact store: 5 × (53 blocks, re-init) without export; drop 100 blocks, sync; 150 blocks; re-init; drain. Every append is timed and logged for F5. | After the 5 boots count 194568 and storage-full reported (265 blocks written); after the export 114168; after the refill and after the re-init 194568; the drain returns the newest 242 blocks in order. |
 
 ---
 
@@ -84,11 +84,11 @@ used it with DK B as a simultaneous reference.
 
 | | |
 |---|---|
-| Input | RTT log of the F1 run (`f1_log`). From `test_f1_full_production_contact_capacity`: `F5 append <n> <ms> ms` for each of the 289 appends (239 up to capacity, 50 that discard the oldest block), `F5 init <ms> ms` for the re-init with the store at capacity (the ring went round since the last metadata save, so init scans all slots), `F5 drop <ms> ms` for the first retired block of an export of the full store. From `test_f1_contact_reboots_and_partial_export`: `F5 cycle <n> <ms> ms` for its 415 appends (0–264 with a reboot every 53, 265–414 after the partial export). Measured on the target with `k_uptime_get()`. |
+| Input | RTT log of the F1 run (`f1_log`). From `test_f1_full_production_contact_capacity`: `F5 append <n> <ms> ms` for each of the 292 appends (242 up to capacity, 50 that discard the oldest block), `F5 init <ms> ms` for the re-init with the store at capacity (init reads every slot header and verifies the CRC of every unread block), `F5 drop <ms> ms` for the first retired block of an export of the full store. From `test_f1_contact_reboots_and_partial_export`: `F5 cycle <n> <ms> ms` for its 415 appends (0–264 with a reboot every 53, 265–414 after the partial export). Measured on the target with `k_uptime_get()`. |
 | Requirements | DK A |
 | Automated | ⚙️ before release |
 | Implementation | `2_Implementation/tests/hil/test_f_dk_a.py::test_f5_contact_append_time_up_to_full` |
-| Expected result | At least 90 % of the append and cycle times in the log (RTT may drop lines); every append and every cycle append 0–264 ≤ 250 ms; init ≤ 1000 ms; drop ≤ 250 ms. After the partial export one compaction is allowed: at most 5 consecutive cycle appends over 250 ms, together ≤ 20 s. Max and mean per range are printed. |
+| Expected result | At least 90 % of the append and cycle times in the log (RTT may drop lines); every append and every cycle append ≤ 250 ms, also the refill after the partial export (S22: no compaction any more); init ≤ 1000 ms; drop ≤ 250 ms. Max and mean per range are printed. |
 
 Background (finding 11, B18): a metadata record does not fit the NVS sector of a
 4 KB contact block. With a metadata write per append every append used two sectors,
@@ -97,5 +97,7 @@ near full). The fix writes the metadata only in an export. Any such small record
 opens a sector of its own; while it sits in the NVS ring behind unread blocks, the
 garbage collection has to move those blocks past it once the ring comes round
 (measured: 3 appends, 11 s for 139 unread blocks). This one-time compaction per
-partial export is inherent to NVS and bounded; a boot save per boot (as the first
-version of the fix did) caused it already at block 237 of the G11 fill.
+partial export was inherent to NVS; a boot save per boot (as the first version of
+the fix did) caused it already at block 237 of the G11 fill. Since S22 the store
+is a ring of slots directly on the RRAM without NVS: one write per append, one
+16 B marker per retired block, nothing else, so nothing is ever copied.

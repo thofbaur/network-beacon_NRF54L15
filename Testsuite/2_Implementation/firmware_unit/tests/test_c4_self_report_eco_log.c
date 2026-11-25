@@ -11,11 +11,13 @@
 
 #include "device.h"
 #include "eco_log.h"
-#include "fake_nvs.h"
+#include "eco_log_storage.h"
+#include "fake_flash.h"
 #include "fake_peers.h"
 #include "flash_ring_store.h"
 #include "minitest.h"
 #include "self_report.h"
+#include "self_report_storage.h"
 
 #define BUTTON_PIN 20 /* button0 in the host devicetree shim */
 #define DEBOUNCE_MS 40
@@ -23,7 +25,7 @@
 
 static void setup(void)
 {
-	fake_nvs_reset_all();
+	fake_flash_reset_all();
 	fake_peers_reset();
 	shim_gpio_reset();
 	shim_work_reset();
@@ -179,14 +181,14 @@ MT_TEST(c4_report_during_full_export_is_not_signalled)
 MT_TEST(c4_self_report_storage_full_is_signalled)
 {
 	MT_ASSERT_EQ(0, self_report_init());
-	for (uint32_t i = 0; i < 4 * 64 + CONFIG_DSA_SELF_REPORT_RING_COUNT + 200; i++) {
+	for (uint32_t i = 0; i < SELF_REPORT_STORAGE_BLOCK_COUNT * 64 + CONFIG_DSA_SELF_REPORT_RING_COUNT + 200; i++) {
 		self_report_development_validation_append(i);
 		shim_run_ready_work();
 	}
 	MT_ASSERT_MSG(device_get_radio_status() & STORAGE_STATUS_STORAGE_FULL,
 		      "self-reports were discarded (%u kept of %u) but the storage-full "
 		      "bit is not set", self_reports(),
-		      4 * 64 + CONFIG_DSA_SELF_REPORT_RING_COUNT + 200);
+		      SELF_REPORT_STORAGE_BLOCK_COUNT * 64 + CONFIG_DSA_SELF_REPORT_RING_COUNT + 200);
 }
 
 MT_TEST(c4_self_report_storage_init_failure_is_reported)
@@ -297,7 +299,7 @@ MT_TEST(c4_eco_sessions_flush_and_export_in_order)
 MT_TEST(c4_eco_log_storage_full_until_complete_export)
 {
 	const uint32_t capacity =
-		FLASH_RING_STORE_BLOCK_COUNT(CONFIG_DSA_ECO_LOG_FLASH_SIZE_BYTES) *
+		ECO_LOG_STORAGE_BLOCK_COUNT *
 			CONFIG_DSA_ECO_LOG_FLUSH_BATCH +
 		CONFIG_DSA_ECO_LOG_RING_COUNT;
 	const uint32_t sessions = capacity + 2 * CONFIG_DSA_ECO_LOG_FLUSH_BATCH;

@@ -58,6 +58,13 @@ enum contact_export_source {
 static enum contact_export_source contact_export_source;
 static uint16_t contact_export_bytes;
 static bool contact_flush_active;
+/* Cached network_storage_is_full(), refreshed on the storage work queue
+ * and after a flash export: contacts are recorded from the radio
+ * context, which must not touch the store.
+ */
+static bool contact_flash_full;
+/* A central is connected: no flush until the link ends (S20). */
+static bool contact_link_active;
 static uint16_t contact_flush_entries;
 static uint16_t contact_flush_read_index;
 static uint8_t contact_flush_block[NETWORK_STORAGE_BLOCK_DATA_LEN];
@@ -363,15 +370,38 @@ static void network_update_tag(void)
 	k_work_reschedule(&network_status_update_work, K_NO_WAIT);
 }
 
+/* Contacts in RAM at which a flush is due (S20): one block while the
+ * flash has a free block; while it is full RAM keeps the contacts up to
+ * CONFIG_DSA_NETWORK_FLUSH_THRESHOLD, and that flush replaces the
+ * oldest flash block. contact_lock held.
+ */
+static uint16_t contact_flush_level(void)
+{
+	if (contact_flash_full) {
+		return CONFIG_DSA_NETWORK_FLUSH_THRESHOLD;
+	}
+	return MIN((uint16_t)NETWORK_STORAGE_BLOCK_CONTACTS,
+		   (uint16_t)CONFIG_DSA_NETWORK_FLUSH_THRESHOLD);
+}
+
+/* Not with contact_lock held. */
+static void contact_flash_full_refresh(void)
+{
+	bool full = network_storage_is_full();
+
+	k_mutex_lock(&contact_lock, K_FOREVER);
+	contact_flash_full = full;
+	k_mutex_unlock(&contact_lock);
+}
+
 static void network_schedule_flush_if_needed(void)
 {
 	bool flush_needed;
 
 	k_mutex_lock(&contact_lock, K_FOREVER);
-	flush_needed = !contact_flush_active &&
+	flush_needed = !contact_flush_active && !contact_link_active &&
 		       contact_export_source == CONTACT_EXPORT_NONE &&
-		       contact_count >=
-			       CONFIG_DSA_NETWORK_FLUSH_THRESHOLD;
+		       contact_count >= contact_flush_level();
 	k_mutex_unlock(&contact_lock);
 
 	if (flush_needed) {
@@ -388,11 +418,12 @@ static void network_flush_handler(struct k_work *work)
 
 	ARG_UNUSED(work);
 
+	contact_flash_full_refresh();
 	k_mutex_lock(&contact_lock, K_FOREVER);
 
-	if (contact_flush_active ||
+	if (contact_flush_active || contact_link_active ||
 	    contact_export_source != CONTACT_EXPORT_NONE ||
-	    contact_count < CONFIG_DSA_NETWORK_FLUSH_THRESHOLD) {
+	    contact_count < contact_flush_level()) {
 		k_mutex_unlock(&contact_lock);
 		return;
 	}
@@ -545,15 +576,16 @@ void network_development_validation_append_contact(uint8_t id,
 		K_MSEC(CONFIG_DSA_NETWORK_STATUS_UPDATE_DELAY_MS));
 }
 
-/* True while the RAM ring is at or above the flush threshold, i.e. a flush
- * to flash is due or running.
+/* True while RAM holds at least the flush level (one block, or the flush
+ * threshold while the flash is full; S20), i.e. a flush to flash is due or
+ * running.
  */
 bool network_development_validation_flush_due(void)
 {
 	bool due;
 
 	k_mutex_lock(&contact_lock, K_FOREVER);
-	due = contact_count >= CONFIG_DSA_NETWORK_FLUSH_THRESHOLD;
+	due = contact_count >= contact_flush_level();
 	k_mutex_unlock(&contact_lock);
 	return due;
 }
@@ -666,7 +698,7 @@ int network_contact_export_commit(void)
 	switch (source) {
 	case CONTACT_EXPORT_NVM:
 		/* Keep the export reservation active, but release the RAM contact
-		 * lock while NVS performs flash writes and erases.
+		 * lock while the store writes a retired marker.
 		 */
 		k_mutex_unlock(&contact_lock);
 		err = network_storage_drop(exported_bytes);
@@ -699,6 +731,10 @@ int network_contact_export_commit(void)
 	k_mutex_unlock(&contact_lock);
 
 	if (!err) {
+		if (source == CONTACT_EXPORT_NVM) {
+			/* A flash export frees blocks: RAM blocks may follow. */
+			contact_flash_full_refresh();
+		}
 		network_update_tag();
 		network_schedule_flush_if_needed();
 	}
@@ -714,6 +750,17 @@ void network_contact_export_abort(void)
 	k_mutex_unlock(&contact_lock);
 
 	network_schedule_flush_if_needed();
+}
+
+void network_set_link_active(bool active)
+{
+	k_mutex_lock(&contact_lock, K_FOREVER);
+	contact_link_active = active;
+	k_mutex_unlock(&contact_lock);
+
+	if (!active) {
+		network_schedule_flush_if_needed();
+	}
 }
 
 int network_sync_contact_storage(void)

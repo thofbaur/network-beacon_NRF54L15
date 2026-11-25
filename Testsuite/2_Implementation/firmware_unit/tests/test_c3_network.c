@@ -13,7 +13,7 @@
 
 #include "common_include.h"
 #include "device.h"
-#include "fake_nvs.h"
+#include "fake_flash.h"
 #include "fake_peers.h"
 #include "fake_settings.h"
 #include "flash_ring_store.h"
@@ -29,7 +29,7 @@
 
 static void setup(void)
 {
-	fake_nvs_reset_all();
+	fake_flash_reset_all();
 	fake_settings_reset();
 	fake_peers_reset();
 	shim_work_reset();
@@ -134,7 +134,7 @@ static void plant_flash_contacts(uint16_t count)
 		.offset = SHIM_PARTITION_OFFSET_contact_storage,
 		.partition_size = NETWORK_STORAGE_TOTAL_BYTES,
 		.magic = 0x44534143U,
-		.version = 5U,
+		.version = 6U,
 		.entry_size = NETWORK_STORAGE_CONTACT_SIZE,
 		.block_entry_capacity = NETWORK_STORAGE_BLOCK_CONTACTS,
 		.block_count = NETWORK_STORAGE_BLOCK_COUNT,
@@ -336,18 +336,93 @@ MT_TEST(c3_ram_ring_overwrites_oldest_when_no_flush_ran)
 	MT_ASSERT_EQ(1, sys_get_be24(&buf[1]));
 }
 
-MT_TEST(c3_flush_moves_one_block_to_flash_at_threshold)
+#define BLOCK NETWORK_STORAGE_BLOCK_CONTACTS
+#define FLASH_CAPACITY ((uint32_t)NETWORK_STORAGE_BLOCK_COUNT * BLOCK)
+
+static uint32_t flash_contacts(void)
 {
-	uint32_t stored;
+	uint32_t stored = 0;
+
+	MT_ASSERT_EQ(0, network_storage_get_contact_count(&stored));
+	return stored;
+}
+
+MT_TEST(c3_flush_moves_one_block_as_soon_as_ram_holds_one)
+{
+	/* S20: a reset loses at most one block minus one contact. */
+	MT_ASSERT_EQ(0, network_init());
+	fill(0, BLOCK - 1);
+	MT_ASSERT_EQ(0, flash_contacts());
+	fill(BLOCK - 1, 1);
+	MT_ASSERT_EQ(BLOCK, flash_contacts());
+	MT_ASSERT_EQ(BLOCK, contacts());
+	fill(BLOCK, 2 * BLOCK + 5);
+	MT_ASSERT_EQ(3 * BLOCK, flash_contacts());
+	MT_ASSERT_EQ(3 * BLOCK + 5, contacts());
+}
+
+MT_TEST(c3_full_flash_keeps_contacts_in_ram_until_threshold)
+{
+	uint32_t first, last;
+	bool ordered;
 
 	MT_ASSERT_EQ(0, network_init());
-	for (uint32_t i = 0; i < THRESHOLD; i++) {
-		network_development_validation_append_contact((uint8_t)i, i, 50);
+	fill(0, FLASH_CAPACITY);
+	MT_ASSERT_EQ(FLASH_CAPACITY, flash_contacts());
+	MT_ASSERT(network_storage_is_full());
+	fill(FLASH_CAPACITY, THRESHOLD - 1);
+	MT_ASSERT_EQ(FLASH_CAPACITY, flash_contacts()); /* nothing overwritten */
+	MT_ASSERT_EQ(FLASH_CAPACITY + THRESHOLD - 1, contacts());
+	MT_ASSERT(!(device_get_radio_status() & STORAGE_STATUS_STORAGE_FULL));
+	fill(FLASH_CAPACITY + THRESHOLD - 1, 1);
+	/* At the threshold one RAM block replaced the oldest flash block. */
+	MT_ASSERT_EQ(FLASH_CAPACITY, flash_contacts());
+	MT_ASSERT_EQ(FLASH_CAPACITY + THRESHOLD - BLOCK, contacts());
+	MT_ASSERT(device_get_radio_status() & STORAGE_STATUS_STORAGE_FULL);
+	MT_ASSERT_EQ(FLASH_CAPACITY + THRESHOLD - BLOCK,
+		     export_all(&first, &last, &ordered));
+	MT_ASSERT_EQ(BLOCK, first); /* the oldest block is the one lost */
+	MT_ASSERT_EQ(FLASH_CAPACITY + THRESHOLD - 1, last);
+	MT_ASSERT(ordered);
+}
+
+MT_TEST(c3_flash_export_lets_ram_blocks_follow_after_the_link)
+{
+	uint8_t buf[NUS_PAYLOAD];
+	uint16_t written;
+	uint32_t exported = 0;
+
+	MT_ASSERT_EQ(0, network_init());
+	fill(0, FLASH_CAPACITY + 2 * BLOCK);
+	MT_ASSERT_EQ(FLASH_CAPACITY, flash_contacts());
+	network_set_link_active(true);
+	while (exported < BLOCK) { /* the oldest flash block, packet by packet */
+		MT_ASSERT_EQ(0, network_contact_export_begin(buf, sizeof(buf), &written));
+		written = MIN(written, (uint16_t)((BLOCK - exported) * 5));
+		if (written < sizeof(buf)) {
+			network_contact_export_abort();
+			MT_ASSERT_EQ(0, network_contact_export_begin(buf, written, &written));
+		}
+		MT_ASSERT_EQ(0, network_contact_export_commit());
+		exported += written / 5;
+		shim_run_ready_work();
 	}
+	MT_ASSERT_EQ(FLASH_CAPACITY - BLOCK, flash_contacts()); /* no flush yet */
+	network_set_link_active(false);
 	shim_run_ready_work();
-	MT_ASSERT_EQ(0, network_storage_get_contact_count(&stored));
-	MT_ASSERT_EQ(NETWORK_STORAGE_BLOCK_CONTACTS, stored);
-	MT_ASSERT_EQ(THRESHOLD, contacts());
+	MT_ASSERT_EQ(FLASH_CAPACITY, flash_contacts());
+	MT_ASSERT_EQ(FLASH_CAPACITY + BLOCK, contacts());
+}
+
+MT_TEST(c3_no_flush_while_a_central_is_connected)
+{
+	MT_ASSERT_EQ(0, network_init());
+	network_set_link_active(true);
+	fill(0, 2 * BLOCK);
+	MT_ASSERT_EQ(0, flash_contacts());
+	network_set_link_active(false);
+	shim_run_ready_work();
+	MT_ASSERT_EQ(2 * BLOCK, flash_contacts());
 }
 
 MT_TEST(c3_export_returns_every_contact_once_in_order)
@@ -553,7 +628,10 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c3_unversioned_legacy_byte_is_migrated),
 	MT_CASE(c3_corrupt_tracking_value_sets_param_fault),
 	MT_CASE(c3_ram_ring_overwrites_oldest_when_no_flush_ran),
-	MT_CASE(c3_flush_moves_one_block_to_flash_at_threshold),
+	MT_CASE(c3_flush_moves_one_block_as_soon_as_ram_holds_one),
+	MT_CASE(c3_full_flash_keeps_contacts_in_ram_until_threshold),
+	MT_CASE(c3_flash_export_lets_ram_blocks_follow_after_the_link),
+	MT_CASE(c3_no_flush_while_a_central_is_connected),
 	MT_CASE(c3_export_returns_every_contact_once_in_order),
 	MT_CASE(c3_export_abort_keeps_contacts),
 	MT_CASE(c3_second_export_begin_is_busy),

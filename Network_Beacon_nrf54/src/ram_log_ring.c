@@ -14,13 +14,39 @@ static uint8_t *entry_at(struct ram_log_ring *ring, uint16_t index)
 	return &ring->entries[(size_t)index * ring->cfg->entry_size];
 }
 
+/* Entries in RAM at which a flush is due (S20). Lock held. */
+static uint16_t flush_level(const struct ram_log_ring *ring)
+{
+	const struct ram_log_ring_config *cfg = ring->cfg;
+
+	if (ring->store_full) {
+		return MAX(cfg->flush_threshold, cfg->flush_batch);
+	}
+	return cfg->flush_batch;
+}
+
+/* Refresh the cached store state. Not with the ring lock held. */
+static void refresh_store_full(struct ram_log_ring *ring)
+{
+	bool full = false;
+
+	if (ring->cfg->storage_is_full &&
+	    ring->cfg->storage_is_full(&full) != 0) {
+		full = true;
+	}
+	k_mutex_lock(ring->lock, K_FOREVER);
+	ring->store_full = full;
+	k_mutex_unlock(ring->lock);
+}
+
 static void schedule_flush_if_needed(struct ram_log_ring *ring)
 {
 	bool needed;
 
 	k_mutex_lock(ring->lock, K_FOREVER);
-	needed = ring->count >= ring->cfg->flush_threshold &&
-		 !ring->flush_active && !ring->export_active;
+	needed = ring->count >= flush_level(ring) &&
+		 !ring->flush_active && !ring->export_active &&
+		 !ring->link_active;
 	k_mutex_unlock(ring->lock);
 
 	if (needed) {
@@ -37,10 +63,10 @@ static void flush_handler(struct k_work *work)
 	bool schedule_again = false;
 	int err;
 
+	refresh_store_full(ring);
 	k_mutex_lock(ring->lock, K_FOREVER);
-	if (ring->flush_active || ring->export_active ||
-	    ring->count < cfg->flush_threshold ||
-	    ring->count < cfg->flush_batch) {
+	if (ring->flush_active || ring->export_active || ring->link_active ||
+	    ring->count < flush_level(ring)) {
 		k_mutex_unlock(ring->lock);
 		return;
 	}
@@ -63,7 +89,7 @@ static void flush_handler(struct k_work *work)
 		ring->read_index = (ring->read_index + cfg->flush_batch) %
 				   cfg->ring_count;
 		ring->count -= cfg->flush_batch;
-		schedule_again = ring->count >= cfg->flush_threshold;
+		schedule_again = true; /* the handler re-checks the level */
 	} else if (!err) {
 		printk("%s RAM changed during reserved flash flush\n",
 		       cfg->domain_name);
@@ -256,6 +282,10 @@ out:
 	k_mutex_unlock(ring->lock);
 
 	if (!err) {
+		if (source == RAM_LOG_RING_EXPORT_FLASH) {
+			/* A flash export frees blocks: RAM blocks may follow. */
+			refresh_store_full(ring);
+		}
 		schedule_flush_if_needed(ring);
 	}
 	return err;
@@ -270,6 +300,17 @@ void ram_log_ring_export_abort(struct ram_log_ring *ring)
 	k_mutex_unlock(ring->lock);
 
 	schedule_flush_if_needed(ring);
+}
+
+void ram_log_ring_set_link_active(struct ram_log_ring *ring, bool active)
+{
+	k_mutex_lock(ring->lock, K_FOREVER);
+	ring->link_active = active;
+	k_mutex_unlock(ring->lock);
+
+	if (!active) {
+		schedule_flush_if_needed(ring);
+	}
 }
 
 int ram_log_ring_sync(struct ram_log_ring *ring)

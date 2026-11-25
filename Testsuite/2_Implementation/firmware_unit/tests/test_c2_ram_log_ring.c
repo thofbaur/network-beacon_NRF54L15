@@ -1,6 +1,7 @@
 /*
- * C2 - ram_log_ring.c: RAM ring of fixed-size entries with threshold-driven
- * flash flushing and flash-then-RAM export (self-reports and eco log use it).
+ * C2 - ram_log_ring.c: RAM ring of fixed-size entries with block-wise flash
+ * flushing (S20: a batch as soon as RAM holds one; while the flash is full
+ * only at the threshold, replacing the oldest block) and flash-then-RAM export (self-reports and eco log use it).
  * The flash side is an in-test fake with error injection so every branch of
  * the ring logic can be reached. See 1_Specification/C_firmware_unit.md.
  */
@@ -28,6 +29,12 @@ static int peek_err;
 static int count_err;
 static int appends;
 static bool drop_retires = true;
+/* Store behaviour when full: false = append fails with -ENOSPC, true =
+ * the oldest batch is discarded as flash_ring_store does.
+ */
+static bool discard_when_full;
+static int discards;
+static int is_full_err;
 static void (*during_append)(void);
 
 static int fs_init(void)
@@ -51,7 +58,13 @@ static int fs_append(const uint8_t *entries, uint16_t count)
 		return append_err;
 	}
 	if (flash_count + count > flash_capacity) {
-		return -ENOSPC;
+		if (!discard_when_full || count > flash_capacity) {
+			return -ENOSPC;
+		}
+		memmove(flash_entries, &flash_entries[count * ENTRY],
+			(flash_count - count) * ENTRY);
+		flash_count -= count;
+		discards++;
 	}
 	memcpy(&flash_entries[flash_count * ENTRY], entries, (size_t)count * ENTRY);
 	flash_count += count;
@@ -99,6 +112,15 @@ static int fs_count(uint32_t *count)
 	return 0;
 }
 
+static int fs_is_full(bool *full)
+{
+	if (is_full_err) {
+		return is_full_err;
+	}
+	*full = flash_count + BATCH > flash_capacity;
+	return 0;
+}
+
 static const struct ram_log_ring_config cfg = {
 	.ring_count = RING,
 	.entry_size = ENTRY,
@@ -111,6 +133,7 @@ static const struct ram_log_ring_config cfg = {
 	.storage_drop = fs_drop,
 	.storage_sync = fs_sync,
 	.storage_get_count = fs_count,
+	.storage_is_full = fs_is_full,
 	.domain_name = "test",
 };
 
@@ -133,6 +156,9 @@ static void setup(void)
 	appends = 0;
 	syncs = 0;
 	drop_retires = true;
+	discard_when_full = false;
+	discards = 0;
+	is_full_err = 0;
 	during_append = NULL;
 	shim_work_reset();
 	shim_set_uptime_ms(0);
@@ -235,19 +261,100 @@ MT_TEST(c2_push_dropped_while_full_and_export_active)
 	MT_ASSERT_EQ(1, total());
 }
 
-MT_TEST(c2_flush_moves_one_batch_to_flash_at_threshold)
+MT_TEST(c2_flush_moves_one_batch_as_soon_as_ram_holds_one)
 {
-	for (uint32_t i = 0; i < THRESHOLD - 1; i++) {
+	for (uint32_t i = 0; i < BATCH - 1; i++) {
 		push(i);
 	}
 	shim_run_ready_work();
 	MT_ASSERT_EQ(0, appends);
-	push(THRESHOLD - 1);
+	push(BATCH - 1);
 	shim_run_ready_work();
 	MT_ASSERT_EQ(1, appends);
 	MT_ASSERT_EQ(BATCH, flash_count);
 	MT_ASSERT_EQ(0, value_at(flash_entries, 0));
-	MT_ASSERT_EQ(THRESHOLD, total());
+	MT_ASSERT_EQ(BATCH, total());
+}
+
+MT_TEST(c2_full_flash_keeps_entries_in_ram_until_threshold)
+{
+	uint8_t buf[64];
+	uint16_t written;
+
+	/* Flash holds one batch: full after the first flush. */
+	flash_capacity = BATCH;
+	discard_when_full = true;
+	for (uint32_t i = 0; i < BATCH; i++) {
+		push(i);
+	}
+	shim_run_ready_work();
+	MT_ASSERT_EQ(1, appends);
+	for (uint32_t i = BATCH; i < BATCH + THRESHOLD - 1; i++) {
+		push(i);
+		shim_run_ready_work();
+	}
+	MT_ASSERT_EQ(1, appends); /* flash full, RAM below the threshold */
+	MT_ASSERT_EQ(0, discards);
+	push(BATCH + THRESHOLD - 1);
+	shim_run_ready_work();
+	MT_ASSERT_EQ(2, appends); /* at the threshold: replaces the oldest */
+	MT_ASSERT_EQ(1, discards);
+	MT_ASSERT_EQ(BATCH, value_at(flash_entries, 0));
+	MT_ASSERT_EQ(THRESHOLD - BATCH, total() - BATCH);
+	/* Readout order: flash (entries BATCH..), then RAM. */
+	MT_ASSERT_EQ(0, ram_log_ring_export_begin(&ring, buf, sizeof(buf), &written));
+	MT_ASSERT_EQ(BATCH, value_at(buf, 0));
+	MT_ASSERT_EQ(0, ram_log_ring_export_commit(&ring));
+	MT_ASSERT_EQ(0, ram_log_ring_export_begin(&ring, buf, sizeof(buf), &written));
+	MT_ASSERT_EQ(2 * BATCH, value_at(buf, 0));
+}
+
+MT_TEST(c2_flash_export_lets_ram_batches_follow)
+{
+	uint8_t buf[64];
+	uint16_t written;
+
+	flash_capacity = BATCH;
+	for (uint32_t i = 0; i < BATCH + THRESHOLD - 1; i++) {
+		push(i);
+		shim_run_ready_work();
+	}
+	MT_ASSERT_EQ(1, appends);
+	MT_ASSERT_EQ(THRESHOLD - 1, total() - BATCH);
+	MT_ASSERT_EQ(0, ram_log_ring_export_begin(&ring, buf, sizeof(buf), &written));
+	MT_ASSERT_EQ(BATCH * ENTRY, written);
+	MT_ASSERT_EQ(0, ram_log_ring_export_commit(&ring));
+	shim_run_ready_work();
+	MT_ASSERT_EQ(2, appends); /* the freed block takes the next RAM batch */
+	MT_ASSERT_EQ(BATCH, value_at(flash_entries, 0));
+	MT_ASSERT_EQ(THRESHOLD - 1, total());
+}
+
+MT_TEST(c2_store_state_error_counts_as_full)
+{
+	is_full_err = -EIO;
+	for (uint32_t i = 0; i < THRESHOLD - 1; i++) {
+		push(i);
+		shim_run_ready_work();
+	}
+	MT_ASSERT_EQ(0, appends); /* only at the threshold, as before S20 */
+	push(THRESHOLD - 1);
+	shim_run_ready_work();
+	MT_ASSERT_EQ(1, appends);
+}
+
+MT_TEST(c2_no_flush_while_link_active_then_follows)
+{
+	ram_log_ring_set_link_active(&ring, true);
+	for (uint32_t i = 0; i < THRESHOLD; i++) {
+		push(i);
+	}
+	shim_run_ready_work();
+	MT_ASSERT_EQ(0, appends);
+	ram_log_ring_set_link_active(&ring, false);
+	shim_run_ready_work();
+	MT_ASSERT_EQ(1, appends);
+	MT_ASSERT_EQ(BATCH, flash_count);
 }
 
 MT_TEST(c2_export_drains_flash_before_ram)
@@ -388,7 +495,8 @@ MT_TEST(c2_push_dropped_when_full_during_flush)
 	}
 	during_append = fill_ring_during_append;
 	shim_run_ready_work();
-	MT_ASSERT_EQ(BATCH, flash_count);
+	/* The ring filled during the first flush; the next batch follows. */
+	MT_ASSERT_EQ(2 * BATCH, flash_count);
 	MT_ASSERT(shim_log_contains("dropping newest entry"));
 }
 
@@ -429,7 +537,11 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c2_export_limited_by_buffer_size),
 	MT_CASE(c2_overflow_without_flush_overwrites_oldest),
 	MT_CASE(c2_push_dropped_while_full_and_export_active),
-	MT_CASE(c2_flush_moves_one_batch_to_flash_at_threshold),
+	MT_CASE(c2_flush_moves_one_batch_as_soon_as_ram_holds_one),
+	MT_CASE(c2_full_flash_keeps_entries_in_ram_until_threshold),
+	MT_CASE(c2_flash_export_lets_ram_batches_follow),
+	MT_CASE(c2_store_state_error_counts_as_full),
+	MT_CASE(c2_no_flush_while_link_active_then_follows),
 	MT_CASE(c2_export_drains_flash_before_ram),
 	MT_CASE(c2_flush_error_retries_after_retry_delay),
 	MT_CASE(c2_storage_full_is_left_to_the_flash_store),

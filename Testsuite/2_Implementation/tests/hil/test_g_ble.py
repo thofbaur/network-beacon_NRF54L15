@@ -1,4 +1,4 @@
-"""G1-G14 - hardware tests with DK A and the computer's Bluetooth adapter.
+"""G1-G15 - hardware tests with DK A and the computer's Bluetooth adapter.
 
 DK A runs the hil beacon build (Network_Beacon_nrf54 + dsa_dev.conf +
 2_Implementation/configs/hil.conf): after every reset it holds 500 synthetic contacts
@@ -19,7 +19,7 @@ import ble
 import firmware
 import frames
 import synthetic
-from repo import git, latest_release_tag, REPO
+from repo import BEACON, git, latest_release_tag, REPO
 
 pytestmark = [pytest.mark.hil, pytest.mark.ble]
 
@@ -303,6 +303,14 @@ def test_g9_readout_duration_and_packet_size(hil_beacon, nearby):
     print(f"MTU {result.mtu}, {len(result.notifications)} notifications, {result.duration_s:.1f} s")
 
 
+CONTACT_FORMAT = re.compile(r"#define NETWORK_STORAGE_VERSION (\d+)U")
+
+
+def contact_format(beacon_dir) -> int:
+    """Contact flash format version of a beacon source tree."""
+    return int(CONTACT_FORMAT.search((beacon_dir / "src" / "network_storage.c").read_text()).group(1))
+
+
 @pytest.mark.slow
 def test_g10_firmware_update_keeps_data(lab, tmp_path):
     tag = latest_release_tag()
@@ -331,6 +339,15 @@ def test_g10_firmware_update_keeps_data(lab, tmp_path):
         advert = lab.advert_a()
         assert not advert.radio_status & 0x1C, f"storage fault after update: 0x{advert.radio_status:02x}"
         result = full_readout(lab, timeout=600)
+        if contact_format(worktree / "Network_Beacon_nrf54") != contact_format(BEACON):
+            # Format change (S22, 1.x -> 2.0): the beacons are read out
+            # before the update; the old blocks are ignored and overwritten,
+            # the store works and reports no fault.
+            timers = [t for c in result.contacts if synthetic.contact_is_synthetic(c) for _, t, _ in [c]]
+            assert set(range(1, synthetic.HIL_CONTACTS + 1)) <= set(timers), "new contacts incomplete"
+            old = [t for t in timers if t > synthetic.HIL_CONTACTS]
+            assert not old, f"{len(old)} contacts of {tag} read back across the format change"
+            return
         assert len(result.contacts) >= flushed + synthetic.HIL_CONTACTS, (
             f"contacts stored by {tag} were lost by the update ({len(result.contacts)} read)"
         )
@@ -343,9 +360,10 @@ def test_g11_storage_full(lab, nearby):
     image = firmware.beacon_hil((firmware.CONFIGS / "hil_full.conf",), suffix="_full")
     lab.ensure_a(image, erase=True)
     started = time.monotonic()  # DK A records tags in range from here on
-    # Per boot the paced fill of 65535 leaves 53 blocks (42612 contacts) in
-    # flash, RAM is lost at the reset: 5 boots = 265 blocks > 239 slots, so
-    # the oldest blocks are discarded and the flash is full.
+    # Per boot the paced fill of 65535 writes a block every 804 contacts
+    # (S20), 81 blocks, RAM is lost at the reset: the flash (242 blocks) is
+    # full in boot 3; from boot 4 on RAM fills up to the threshold and each
+    # further block replaces the oldest one, so contacts are discarded.
     for _ in range(5):
         lab.reset_a(timeout=180)
         time.sleep(60)
@@ -399,3 +417,41 @@ def test_g14_beacon_disconnects_when_central_stays(hil_beacon, nearby):
     t = result.peer_disconnect_after_finished_s
     assert t is not None and 0.7 * G14_TIMEOUT_S <= t <= G14_TIMEOUT_S + 1.0, (
         f"beacon disconnected {t} s after finished, expected about {G14_TIMEOUT_S} s")
+
+
+G15_CONTACTS = 2000  # two full blocks (1 608) and 392 in RAM
+
+
+def test_g15_reset_keeps_every_full_block(lab, nearby):
+    """S20: a block goes to flash as soon as RAM holds one, so a reset
+    loses at most one block minus one contact. Boot 1 fills 2 000 contacts
+    and writes 1 608 (two blocks); after a reset the readout has timers
+    1..1 608 twice (boot 1 from flash, boot 2) and 1 609..2 000 once (boot
+    1's RAM part is lost). Real contacts of a tag in range can take the
+    place of synthetic ones in the first block (finding 13), as in G8."""
+    image = firmware.beacon_hil(defines=(f"CONFIG_DSA_DEV_SYNTHETIC_CONTACT_COUNT={G15_CONTACTS}",),
+                                suffix=f"_{G15_CONTACTS}")
+    start_with_empty_storage(lab, image)
+    lab.reset_a(timeout=90)
+    lab.dut_a.collect(5)
+    flushed = synthetic.flushed_from_log(lab.dut_a.lines)
+    expected = synthetic.flushed_contacts(G15_CONTACTS)
+    assert flushed == expected == 2 * synthetic.BLOCK_CONTACTS, (
+        f"boot 1 flushed {flushed} contacts, expected {expected}")
+    lab.reset_a(timeout=90)
+    lab.dut_a.collect(5)
+    result = full_readout(lab, timeout=600)
+    own = nearby.own(result.contacts)
+    real = [c for c in result.contacts if nearby.is_real(c)]
+    synth = [c for c in own if synthetic.contact_is_synthetic(c)]
+    corrupted = [c for c in own if not synthetic.contact_is_synthetic(c)]
+    counts = Counter(c[1] for c in synth)
+    twice = sorted(t for t, n in counts.items() if n >= 2)
+    k = len(twice) if twice == list(range(1, len(twice) + 1)) else None
+    missing = [t for t in range(1, G15_CONTACTS + 1) if t not in counts]
+    assert not corrupted, f"{len(corrupted)} corrupted records, e.g. {corrupted[:3]}"
+    assert not missing, f"timers of boot 2 missing: {missing[:10]}"
+    assert k is not None and flushed - len(real) <= k <= flushed, (
+        f"timers twice 1..{k} (prefix: {k is not None}), expected about 1..{flushed}: boot 1's "
+        f"flushed blocks lost or its RAM part kept; real contacts left out {real[:10]}")
+    assert result.finished

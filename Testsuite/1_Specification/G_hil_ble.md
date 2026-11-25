@@ -100,7 +100,7 @@ hides addresses).
 
 | | |
 |---|---|
-| Input | Image + `hil_flash.conf` (30000 contacts per boot, paced fill → 8 flushes of 804), flashed with `--erase`; 20 J-Link resets at random intervals of 0.5–6 s (seed 7); final reset, wait for fill + 10 s; full readout (≤ 600 s) |
+| Input | Image + `hil_flash.conf` (30000 contacts per boot, paced fill → 37 flushes of 804, S20), flashed with `--erase`; 20 J-Link resets at random intervals of 0.5–6 s (seed 7); final reset, wait for fill + 10 s; full readout (≤ 600 s) |
 | Implementation | `test_g7_reset_during_flash_write` |
 | Expected result | All records uncorrupted (id = timer & 0xFF); TCV count = delivered contacts; timers 1–30000 of the last boot complete. |
 
@@ -108,7 +108,7 @@ hides addresses).
 
 | | |
 |---|---|
-| Input | `hil_flash` image with `--erase`, boot and full readout (drains the block the boot after `west flash` may write); reset, collect the RTT log 10 s (flushed entries counted from the `Flushed` lines, must be 6432); reset; boot, collect the RTT log 10 s; full readout with the RTT log read in the background |
+| Input | `hil_flash` image with `--erase`, boot and full readout (drains the block the boot after `west flash` may write); reset, collect the RTT log 10 s (flushed entries counted from the `Flushed` lines, must be 29 748: 37 blocks, S20); reset; boot, collect the RTT log 10 s; full readout with the RTT log read in the background |
 | Implementation | `test_g8_flushed_contacts_survive_reset` |
 | Expected result | Every timer 1–30000 of this boot; timers 1..k twice with flushed − (real contacts left out) ≤ k ≤ flushed: real contacts of a beacon in range recorded in boot 1 before or during its fill are among the flushed entries and take the place of synthetic ones (finding 13); no timer more than twice (unless its low byte is a nearby beacon's ID: a real contact looking synthetic); no corrupted record (finding 1). On failure G8 reads out a second time and reports whether the missing contacts arrive then, with the RTT lines about unacknowledged batches, full RAM and failed flushes. |
 
@@ -126,13 +126,13 @@ hides addresses).
 |---|---|
 | Input | `git worktree` of the newest `v*` tag; old beacon built with its `dsa_dev.conf` + `hil.conf` + `hil_flash.conf` on the pinned SDK (NCS v3.4.2, like all tests; `SB_CONFIG_PARTITION_MANAGER=y` because releases before the move have no `sysbuild.conf`), flashed with `--erase`; boot, collect the RTT log 10 s (flushed contacts counted from the `Flushed` lines; 1.0.0 has no paced fill and flushes 804); current hil image flashed **without** erase; reset; scan; full readout |
 | Implementation | `test_g10_firmware_update_keeps_data` |
-| Expected result | No storage fault bits; ≥ flushed + 500 contacts delivered (finding 1). |
+| Expected result | No storage fault bits. Same contact format version (`NETWORK_STORAGE_VERSION`) in the tag and now: ≥ flushed + 500 contacts delivered (finding 1). Format changed (1.x → 2.0, S22: the beacons are read out before the update): contacts 1–500 of the new boot complete, none of the old ones read back. |
 
 ### G11 – Storage full (slow)
 
 | | |
 |---|---|
-| Input | Image + `hil_full.conf` (65535 contacts per boot, paced fill → 53 blocks per boot) with `--erase`; 5 × (reset, wait 60 s; 265 blocks > 239 slots) without readout; scan; full readout (≤ 1800 s) |
+| Input | Image + `hil_full.conf` (65535 contacts per boot, paced fill → a block every 804 contacts, S20) with `--erase`; 5 × (reset, wait 60 s) without readout: the flash (242 blocks, S22) is full in boot 3, from boot 4 on RAM fills to 23 700 and each further block replaces the oldest; scan; full readout (≤ 1800 s) |
 | Implementation | `test_g11_storage_full` |
 | Expected result | Radio status bit 2 (storage full) set (B2, B18); data level 7 (B4); all records uncorrupted. |
 
@@ -159,3 +159,11 @@ hides addresses).
 | Input | Full readout; the computer stays connected after `finished` (`close_after_finished=None`) |
 | Implementation | `test_g14_beacon_disconnects_when_central_stays` |
 | Expected result | All 500 contacts and `finished`; the beacon ends the link 0.7–2.0 s after `finished` (`CONFIG_DSA_NUS_FINISH_DISCONNECT_TIMEOUT_MS` = 1000, B17). |
+
+### G15 – A reset keeps every full block (S20)
+
+| | |
+|---|---|
+| Input | Image with 2 000 synthetic contacts (`CONFIG_DSA_DEV_SYNTHETIC_CONTACT_COUNT`), flashed with `--erase` and drained; reset, collect the RTT log 5 s (flushed entries from the `Flushed` lines); reset; full readout |
+| Implementation | `test_g15_reset_keeps_every_full_block` |
+| Expected result | Boot 1 flushed 1 608 contacts (two blocks); the readout has timers 1..1 608 twice (boot 1 from flash, boot 2) and 1 609..2 000 once (boot 1's RAM part is lost); real contacts of a tag in range may take the place of synthetic ones in the first block (as G8); no corrupted record; `finished`. |

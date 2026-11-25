@@ -61,6 +61,7 @@ static const struct ram_log_ring_config self_report_cfg = {
 	.storage_drop = self_report_storage_drop,
 	.storage_sync = self_report_storage_sync,
 	.storage_get_count = self_report_storage_get_count,
+	.storage_is_full = self_report_storage_is_full,
 	.domain_name = "self-report",
 };
 
@@ -224,6 +225,11 @@ int self_report_export_begin(uint8_t *buffer, uint16_t buffer_len,
 int self_report_export_commit(void)
 {
 	return ram_log_ring_export_commit(&self_report_ring);
+}
+
+void self_report_set_link_active(bool active)
+{
+	ram_log_ring_set_link_active(&self_report_ring, active);
 }
 
 int self_report_sync_storage(void)

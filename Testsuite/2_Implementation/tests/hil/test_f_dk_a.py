@@ -49,20 +49,19 @@ def test_f1_flash_ring_store_on_target(f1_log):
     assert passed and not failed, "on-target storage tests failed: " + "; ".join(failed)
 
 
-F5_BLOCKS = 239 + 50  # production contact capacity, then 50 discards (main.c)
+F5_BLOCKS = 242 + 50  # production contact capacity (S22), then 50 discards (main.c)
 F5_CYCLE_BLOCKS = 5 * 53 + 150  # reboots between fills, partial export, refill (main.c)
 F5_APPEND_MAX_MS = 250
 F5_INIT_MAX_MS = 1000
 F5_DROP_MAX_MS = 250
-F5_COMPACTION_APPENDS = 5
-F5_COMPACTION_MAX_MS = 20000
 
 
 def test_f5_contact_append_time_up_to_full(f1_log):
     """Each 4 KB contact flush must stay fast up to a full store and while
-    the oldest blocks are discarded (B18: tens of seconds near full); so
-    must the boot and the first retired block of an export with the store
-    full (a metadata write there made NVS copy every block)."""
+    the oldest blocks are discarded (B18: tens of seconds near full with
+    NVS); so must the boot and the first retired block of an export with the
+    store full, and the refill after a partial export (with NVS a one-time
+    compaction of up to 20 s; none since the slot ring, S22)."""
     appends = {}
     cycle = {}
     init_ms = drop_ms = None
@@ -89,10 +88,6 @@ def test_f5_contact_append_time_up_to_full(f1_log):
             print(f"{what}: max {max(window)} ms, mean {sum(window) / len(window):.0f} ms")
     assert len(cycle) >= 0.9 * F5_CYCLE_BLOCKS, f"only {len(cycle)} of {F5_CYCLE_BLOCKS} cycle times in the RTT log"
     slow_boots = {n: ms for n, ms in sorted(cycle.items()) if n < 265 and ms > F5_APPEND_MAX_MS}
-    # An export writes its delete and metadata records behind the blocks it
-    # leaves unread; when the refill brings the NVS ring round to them, NVS
-    # copies those blocks once (measured 2026-11-24: 3 appends, 11 s for 139
-    # blocks). Inherent to NVS; allowed once, bounded, and fast afterwards.
     refill_slow = {n: ms for n, ms in sorted(cycle.items()) if n >= 265 and ms > F5_APPEND_MAX_MS}
     assert not slow, (f"{len(slow)} appends over {F5_APPEND_MAX_MS} ms, first at block {next(iter(slow))}, "
                       f"max {max(slow.values())} ms")
@@ -100,11 +95,8 @@ def test_f5_contact_append_time_up_to_full(f1_log):
     assert drop_ms <= F5_DROP_MAX_MS, f"first retired block of the full store took {drop_ms} ms"
     assert not slow_boots, (f"{len(slow_boots)} appends over {F5_APPEND_MAX_MS} ms with reboots between "
                             f"fills, first at {next(iter(slow_boots))}, max {max(slow_boots.values())} ms")
-    if refill_slow:
-        print(f"one-time compaction after the partial export: {refill_slow}")
-        assert len(refill_slow) <= F5_COMPACTION_APPENDS, f"compaction spread over {len(refill_slow)} appends"
-        assert sum(refill_slow.values()) <= F5_COMPACTION_MAX_MS, f"compaction took {sum(refill_slow.values())} ms"
-        assert max(refill_slow) - min(refill_slow) < F5_COMPACTION_APPENDS, f"more than one compaction: {refill_slow}"
+    assert not refill_slow, (f"{len(refill_slow)} appends over {F5_APPEND_MAX_MS} ms in the refill after a "
+                             f"partial export: {refill_slow}")
 
 
 @pytest.mark.ble

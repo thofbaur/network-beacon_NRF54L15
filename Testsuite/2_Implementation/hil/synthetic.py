@@ -14,8 +14,9 @@ from collections import Counter
 HIL_CONTACTS = 500
 HIL_SELF_REPORTS = 10
 FLASH_CONTACTS = 30000
-FLUSH_THRESHOLD = 23700
+FLUSH_THRESHOLD = 23700  # RAM level that overwrites the oldest block while the flash is full (S20)
 BLOCK_CONTACTS = 804
+FLASH_BLOCKS = 242  # contact_storage 0xf1000: slots of 4064 B (S22)
 
 
 def contact_is_synthetic(contact: tuple[int, int, int]) -> bool:
@@ -42,15 +43,20 @@ def check_complete(contacts: list[tuple[int, int, int]], n: int) -> list[str]:
     return problems
 
 
-def flushed_contacts(n: int) -> int:
-    """Contacts a boot with n synthetic contacts leaves in flash. Exact
-    because the fill waits for every due flush (paced fill); without the
-    pacing the whole fill ran before the first flush."""
+def flushed_contacts(n: int, blocks_in_flash: int = 0) -> int:
+    """Contacts a boot with n synthetic contacts writes to flash (S20): a
+    block as soon as RAM holds one while the flash has a free block; with
+    the flash full only when RAM reaches FLUSH_THRESHOLD, each such flush
+    replacing the oldest block. Exact because the fill waits for every due
+    flush (paced fill); without the pacing the whole fill ran before the
+    first flush."""
     flushed = 0
     ram = n
-    while ram >= FLUSH_THRESHOLD:
+    free = FLASH_BLOCKS - blocks_in_flash
+    while ram >= (BLOCK_CONTACTS if free > 0 else FLUSH_THRESHOLD):
         flushed += BLOCK_CONTACTS
         ram -= BLOCK_CONTACTS
+        free = max(free - 1, 0)
     return flushed
 
 

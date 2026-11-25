@@ -31,3 +31,4 @@ add a row and the test that proves it.
 | 2026-08-12: `CONFIG_DSA_MOTION_DEFAULT_ACTIVE` Moved To `dsa_runtime.conf` | C8, E3 | Motion default from dsa_runtime.conf. |
 | 2026-08-12: Exported Batches Now Require A Base Ack Before Commit | G4, G5, H5 | Batch committed only after the matching ack. |
 | 2026-08-13: Firework LED Effect Runs Independent Of Eco Mode | C10 | Firework continues through eco suspend. |
+| 2026-11-25: Flash Store Is A Ring Of Slots On The RRAM, Without NVS (S22) | C1, C3, C4, F1, F5, G7, G10, G11, G15 | Slot ring on RRAM, CRC + retired marker, rebuilt at init; no NVS. |

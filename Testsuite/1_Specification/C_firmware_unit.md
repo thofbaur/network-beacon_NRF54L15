@@ -44,54 +44,55 @@ hardware by F1: reads return the stored length, identical writes return 0,
 
 | | |
 |---|---|
-| What is tested | The flash FIFO under contacts, self-reports and eco sessions. |
-| Configurations | CONTACT = production contact store (entries 5 B, 804 per block, 239 blocks, `flush_batch = 0`, partition `contact_storage`); BATCH = production self-report store (3 B, 64 per block, 4 blocks, `flush_batch = 64`); SMALL = 3 blocks × 4 entries of 5 B, storage-full bit `STORAGE_FULL_ECO_LOG` |
+| What is tested | The flash FIFO under contacts, self-reports and eco sessions: a ring of slots directly on the RRAM (S22), against the RRAM fake `fakes/fake_flash.c` (16 B write unit, no erase needed, writes counted per 16 B line, power cut tears the interrupted write). |
+| Configurations | CONTACT = production contact store (entries 5 B, 804 per block, 242 slots, `flush_batch = 0`, partition `contact_storage`, storage-full bit `STORAGE_FULL_CONTACT`); BATCH = production self-report store (3 B, 64 per block, 34 slots, `flush_batch = 64`); SMALL = 3 slots × 4 entries of 5 B, storage-full bit `STORAGE_FULL_ECO_LOG` |
 | Entry pattern | Entry *i* = bytes derived from *i* (bytes 0–2 carry *i* XOR a fixed pattern), so every entry is self-checking for corruption and order |
 | Implementation | `2_Implementation/firmware_unit/tests/test_c1_flash_ring_store.c` |
 
 | Case | Input | Expected result |
 |---|---|---|
-| `c1_production_contact_geometry` | `network_storage.h` macros | 239 blocks of 804; block ≤ 4096 − 64 bytes. |
-| `c1_init_empty_partition_has_no_entries` | CONTACT, empty flash | Init 0, count 0, no init fault. |
+| `c1_production_geometry` | `network_storage.h`, `*_storage.h` macros | Block 4048 B (20 B header + 804 × 5 B, padded to 16 B), slot 4064 B (+ 16 B retired marker): 242 contact slots in 0xf1000; 34 self-report and 56 eco slots in 0x2000 (S22). |
+| `c1_crc_is_crc32_ieee` | "123456789"; same in two parts | 0xCBF43926, equal to `crc32_ieee()`, incremental. |
+| `c1_init_empty_partition_has_no_entries` | CONTACT, erased flash | Init 0, count 0, not full, no init fault, no write. |
 | `c1_append_then_peek_returns_entries_in_order` | CONTACT: append entries 0–9, drain | 10 entries in order, count 0. |
 | `c1_append_rejects_invalid_entry_counts` | CONTACT: append NULL; 0 entries; 805; 804 | `-EINVAL` ×3; 804 accepted. |
 | `c1_fixed_batch_store_rejects_other_batch_sizes` | BATCH: append 63; 64 | `-EINVAL`; accepted. |
 | `c1_peek_returns_whole_entries_only` | CONTACT, 3 entries; peek with 4-byte, 12-byte buffer; NULL buffer | 0 bytes; 10 bytes; `-EINVAL`. |
-| `c1_partial_drop_advances_within_block` | SMALL: append 4, drop 2, peek | Not retired; count 2; peek starts at entry 2. |
+| `c1_append_is_one_write_of_one_slot` | CONTACT: append 804; append 5 | One write of 4048 B per append; slot 1 holds sequence 1 with 5 entries. |
+| `c1_partial_drop_advances_within_block_without_writing` | SMALL: append 4, drop 2, sync, peek | Not retired; no write by the drop or the sync; count 2; peek starts at entry 2. |
 | `c1_drop_more_than_remaining_in_oldest_block_is_rejected` | SMALL: blocks of 4 + 4, drop 5 | `-EINVAL`; count 8. |
 | `c1_drop_on_empty_store_returns_enoent` | SMALL empty: drop 1; drop 0; drop with NULL flag | `-ENOENT`; 0; `-EINVAL`. |
-| `c1_full_block_drop_retires_and_deletes_block_record` | SMALL: append 4, drop 4 | Retired; record 0x100 deleted; count 0. |
+| `c1_full_block_drop_writes_one_retired_marker` | SMALL: append 4, drop 3, drop 1; reboot | Retired; 2 writes in all (block 48 B + marker 16 B behind it in the slot); count 0 after the reboot. |
 | `c1_fifo_order_across_blocks` | SMALL: append 4 + 3 + 2 entries, drain | Entries 0–8 in order. |
-| `c1_full_store_discards_oldest_block_on_append` | SMALL: 5 blocks of 4 | Count 12; entries 8–19 remain. |
+| `c1_full_store_discards_oldest_block_on_append` | SMALL: 5 blocks of 4 | 5 writes (a discard is the overwrite, nothing else); count 12; entries 8–19 remain. |
+| `c1_is_full_when_every_block_holds_data` | SMALL: `is_full(NULL)`; empty; 2 blocks; a third block of 1 entry; reboot; drop 2, drop 2 | `-EINVAL`; not full, not full, full (a partial block counts), still full after reboot, full while the oldest block is partly read, not full once it is retired (S20). |
+| `c1_is_full_reports_an_unusable_store` | Flash device not ready | Error returned, `*full` false. |
 | `c1_discard_sets_storage_full_until_store_is_drained` | SMALL (storage-full bit `STORAGE_FULL_ECO_LOG`): 3 blocks of 4; 1 more block; drop 4; drain | Bit clear at capacity; set (and radio status bit 2) after the discard; still set after the partial drop; clear after the drain. |
-| `c1_store_at_capacity_reports_storage_full_after_reboot` | SMALL: 2 blocks, reboot, init; 1 more block, reboot, bit cleared, init | Bit clear below capacity; set at init with the store at capacity. |
-| `c1_long_run_wraps_block_ids_and_stays_fifo` | SMALL: 200 rounds appending 1–4 entries, drain every 3rd round | Always FIFO; ≤ 4 records on flash. |
-| `c1_fixed_batch_entries_survive_reboot` | BATCH: append 2 × 64, reboot | Count 128, entries 0–127. |
-| `c1_contacts_survive_reboot` | CONTACT: append 10 + 20, reboot | Init 0, count 30 (finding 1). |
-| `c1_full_contact_blocks_survive_reboot` | CONTACT: append 3 × 804, reboot | Init 0, count 2412, no `nvs_clear()` (bound `pending_blocks × 804` is valid). |
-| `c1_invalid_metadata_is_rebuilt_from_blocks` | CONTACT: append 10 + 20, metadata `pending_entries` set to 999999, reboot | Init 0, no `nvs_clear()`, count 30, entries 0–29 in order. |
-| `c1_partial_drop_survives_reboot_after_sync` | BATCH: 2 × 64, drop 10, sync, reboot | Count 118, first entry 10. |
-| `c1_partial_drop_without_sync_is_resent_after_reboot` | BATCH: 64, drop 10 (no sync), reboot | Count 64, first entry 0. |
-| `c1_full_block_drop_is_durable_without_sync` | BATCH: 2 × 64, drop 64, reboot | Count 64. |
-| `c1_lost_metadata_is_rebuilt_from_blocks` | BATCH: 3 × 64, delete record id 1 (metadata), reboot | Count 192, first entry 0. |
-| `c1_append_writes_only_the_block_record` | BATCH: 64; append 64; reboot, init; reboot, init | The second append makes exactly 1 NVS write (no metadata, B18); count 128 after each reboot; init writes nothing (the rebuilt metadata stays in RAM). |
-| `c1_discard_writes_no_metadata` | SMALL: 3 blocks of 4; 1 more block; drain | The discarding append makes 1 write (the block) and no delete: the new block has the oldest block's ID, so NVS replaces it and its garbage collection does not copy it; count 12, entries 4–15. |
-| `c1_discards_since_last_metadata_survive_reboot` | SMALL: 3 blocks; drop 4 (retires block 0, saves the metadata: oldest 1, next 3); block 3 (full) and 1 (then 2) more blocks that discard; reboot, init | Count 12, storage-full reported at init, the newest 3 blocks in order (forward walk from the saved metadata). |
-| `c1_ring_wrapped_since_last_metadata_is_rescanned` | Same with 3 (then 8) more blocks: the slot after the saved metadata already holds a newer block | Same (init scans all slots). |
-| `c1_no_metadata_write_while_full` | SMALL: 3 blocks (full); drop 2, sync; reboot, init; drop 4 with the power cut after 1 write (the delete); reboot, init | Sync and init make no NVS write (B18); after the first reboot count 12, first entry 0 (the partial export is resent); the drop deletes the block and returns 0, retired; after the second reboot count 8, first entry 4. |
-| `c1_partial_export_offset_kept_across_appends` | SMALL: 2 blocks, drop 3, sync, 1 more block, reboot | Count 9, first entry 3. |
-| `c1_partial_export_offset_dropped_with_its_discarded_block` | SMALL: 3 blocks, drop 2, sync, 1 more block (discards the partly read block), reboot | Count 12, first entry 4. |
-| `c1_incompatible_format_is_cleared_and_store_usable_in_same_boot` | BATCH with version − 1: append 64; reboot with the current version | Init 0, count 0, new append works (finding 1). |
-| `c1_unmountable_partition_is_erased_once_and_mounted` | BATCH partition marked corrupt | One erase, init 0, count 0. |
+| `c1_storage_full_survives_reboot_until_drained` | SMALL: 4 blocks (one discard), 1 more; reboot (status bits cleared); drop 4; reboot; drain; reboot | Bit set at init after each reboot while a block with the loss flag is unread (B2); clear after the drain and after the last reboot. |
+| `c1_store_at_capacity_without_loss_is_not_reported_full` | SMALL: 3 blocks; reboot | Full (no free slot), storage-full bit clear (nothing lost). |
+| `c1_long_run_wraps_slots_and_stays_fifo` | SMALL: 50 rounds of 4 + 3 entries, a reboot every 7th round, drain each round | Always FIFO; slot 0 holds sequence 99 at the end. |
+| `c1_fixed_batch_entries_survive_reboot` | BATCH: 3 × 64, reboot | Count 192, entries 0–191. |
+| `c1_full_contact_store_survives_reboot` | CONTACT: 245 blocks of 804, reboot | Count 242 × 804 = 194 568, storage-full reported at init, entries from block 3 on in order. |
+| `c1_retired_blocks_stay_retired_after_reboot` | SMALL: 2 blocks, drop 4; reboot; drain; reboot; append 2 | Count 4 (first entry 4); then 0; the new block gets sequence 2. |
+| `c1_partial_export_is_resent_after_reboot` | SMALL: 2 blocks, drop 3, sync; reboot | Count 5 before, 8 after the reboot, first entry 0: progress within a block is RAM only, at most one block is resent (S22). |
+| `c1_boot_writes_nothing` | SMALL: 5 blocks (2 discards); reboot, init, sync | No write. |
+| `c1_blocks_carry_the_boot_they_were_recorded_in` | SMALL: 2 blocks; reboot; 1 block; reboot; drain; reboot; 1 block (overwrites block 0) | boot_id of blocks 1–3: 0, 1, then 2: the newest block's + 1 at init, also when it is retired; a boot without a block leaves no trace (Q14 will export it). |
+| `c1_torn_newest_block_is_ignored_and_rewritten` | SMALL: block of 4; power cut in the next append (8 B written); reboot; append 2 | Count 4; the new block reuses sequence 1 and its slot; drain 0–3, 100, 101. |
+| `c1_torn_overwrite_of_the_oldest_block_when_full` | SMALL: 3 blocks; power cut in the append that overwrites block 0; reboot | Count 8: block 0 gone (torn), blocks 1 and 2 intact, entries 4–11. |
+| `c1_wear_each_line_once_per_cycle` | SMALL: 10 × (3 blocks, drain) | No 16 B line of the partition written more than 10 times. |
+| `c1_contact_wear_one_write_per_line_per_cycle` | CONTACT: 2 × (242 blocks, export all) | No line written more than twice; storage-full clear. |
+| `c1_incompatible_format_is_ignored_and_overwritten` | SMALL with version + 1: 2 blocks; reboot with the current version; append 2 | Count 0; the new block is read back alone (no erase needed). |
+| `c1_garbage_in_the_partition_is_ignored` | SMALL partition filled with 0x00; init; append 4; reboot | Count 0, then 4. |
 | `c1_init_failure_sets_and_recovery_clears_init_fault` | Page size 2048, then 4096 | `-ENOTSUP` + init fault + storage error bit; then cleared. |
+| `c1_slots_larger_than_the_partition_fail_init` | SMALL with a partition 16 B too small for its slots | `-EINVAL`. |
 | `c1_flash_device_not_ready_fails_init` | `shim_flash_device.ready = false` | `-ENODEV`. |
 | `c1_write_error_sets_write_fault_and_keeps_count` | Write error `-EIO`, append 64; error off, append 64 | `-EIO`, write fault, count 0; then accepted, fault cleared. |
-| `c1_read_error_sets_read_fault` | BATCH 64 entries; read error `-EIO` on record 0x100; peek; error off; peek | `-EIO` + read fault; then 0, fault cleared. |
-| `c1_delete_error_is_cleanup_only` | SMALL: 4 entries; delete error `-EIO`; drop 4 | Drop 0, retired, delete fault set, count 0. |
+| `c1_read_error_sets_read_fault` | BATCH: read error `-EIO`, init; error off, init | `-EIO`, read and init fault; then 0, read fault cleared. |
+| `c1_marker_write_error_sets_delete_fault_and_block_is_resent` | SMALL: 2 blocks; write error; drop 4; error off; reboot; drop 4 | Drop 0, retired in RAM, delete fault, count 4; after the reboot count 8 (resent); the next marker clears the fault. |
 | `c1_network_storage_wrapper_validates_byte_lengths` | `network_storage_append_block` with 0, 7, 10 bytes; drop 4 then 7 bytes | `-EINVAL`, `-EINVAL`, 0; count 2, then 1. |
-| `c1_power_cut_at_every_write_fixed_batch` | BATCH script: append, append, drop 10, sync, drop 54, append, drop 20, append, append, sync, drop 44 — repeated with the power cut after 0, 1, 2 … N writes, then power on + reboot | Init 0; count = drainable entries; entries uncorrupted and consecutive; first ≤ dropped; last ≥ last successfully appended. |
-| `c1_power_cut_at_every_write_contacts` | Same script on CONTACT with 100-entry blocks | Same (finding 1). |
-| `c1_power_cut_at_every_write_while_full` | SMALL script: 9 appends of 4 with drop 2 + sync after the 3rd and drop 4 after the 6th (discards before and after the metadata save) — power cut after 0, 1, 2 … N writes, then power on + reboot | Init 0; count = drainable entries ≤ 12; entries consecutive; last ≥ last successfully appended. |
+| `c1_power_cut_at_every_write_small` | SMALL script of appends (1–4 entries), whole-block exports and single-entry drops, with discards — repeated with the power cut at write 0, 1 … N (that write torn to 8 B), then reboot | A model of the unread blocks: the drain returns exactly them, in order, uncorrupted (a torn marker leaves its block unread); only the block that the interrupted append was overwriting may survive in addition. |
+| `c1_power_cut_at_every_write_fixed_batch` | Same with BATCH (64-entry blocks) | Same. |
+| `c1_power_cut_at_every_write_contacts` | Same with CONTACT (1–804 entries per block) | Same (finding 1). |
 
 ---
 
@@ -99,8 +100,8 @@ hardware by F1: reads return the stored length, identical writes return 0,
 
 | | |
 |---|---|
-| What is tested | RAM ring with threshold flush and flash-then-RAM export, against an in-test flash fake. |
-| Configuration | Ring 8 entries × 3 B, flush threshold 6, batch 4, retry 5000 ms |
+| What is tested | RAM ring with block-wise flush (S20: a batch as soon as RAM holds one; while the flash is full only at the threshold, replacing the oldest block; none while a central is connected) and flash-then-RAM export, against an in-test flash fake. |
+| Configuration | Ring 8 entries × 3 B, flush threshold 6, batch 4, retry 5000 ms; fake `storage_is_full` = no room for one batch |
 | Input signals | `ram_log_ring_push(value)` (3-byte big-endian value), export begin/commit/abort with a buffer, `shim_run_ready_work()`, `shim_advance_ms()`, fake-flash errors (`append_err_once`, `init_err`, `peek_err`), fake-flash capacity, fake-flash content (`flash_count`) |
 | Implementation | `2_Implementation/firmware_unit/tests/test_c2_ram_log_ring.c` |
 
@@ -111,7 +112,11 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c2_export_limited_by_buffer_size` | Push 1, 2, 3; export with 8-byte buffer; commit | 6 bytes; count 1. |
 | `c2_overflow_without_flush_overwrites_oldest` | Push 0…9 (no work run) | Count 8; values 2…9. |
 | `c2_push_dropped_while_full_and_export_active` | Push 8; export; push 100; commit; push 101 | Push 100 = false; push 101 = true; count 1. |
-| `c2_flush_moves_one_batch_to_flash_at_threshold` | Push 0…4, run work; push 5, run work | No flash write below 6; then one write of values 0…3; count 6. |
+| `c2_flush_moves_one_batch_as_soon_as_ram_holds_one` | Push 0…2, run work; push 3, run work | No flash write below 4; then one write of values 0…3; count 4. |
+| `c2_full_flash_keeps_entries_in_ram_until_threshold` | Flash capacity 4 (one batch), discarding when full; push 0…3; push 4…8 one by one; push 9 | One write, then none while RAM is below 6; at 6 a second write that discards the oldest batch; flash 4…7, RAM 8…9, exported in that order. |
+| `c2_flash_export_lets_ram_batches_follow` | Flash capacity 4; push 0…8 one by one; export and commit the flash batch | One write before the export; after it the next RAM batch (4…7) goes to the freed space; count 5. |
+| `c2_store_state_error_counts_as_full` | `storage_is_full` fails; push 0…5 one by one | No write below 6, one at 6 (as before S20). |
+| `c2_no_flush_while_link_active_then_follows` | Link active; push 0…5; link ends | No write while connected; one batch written when the link ends. |
 | `c2_export_drains_flash_before_ram` | Push 0…5, run work; export, commit; export | First 0…3 (flash); then 4, 5 (RAM); count 0. |
 | `c2_flush_error_retries_after_retry_delay` | Flash append fails once (`-EIO`); push 0…5; run work; advance 4999 ms; advance 1 ms | 1 attempt, nothing in flash; still 1; 2nd attempt succeeds with 4 entries. |
 | `c2_storage_full_is_left_to_the_flash_store` | Flash capacity 0 (append `-ENOSPC`); push 0…5; run work; advance 5 s; bit set by hand, capacity back, 1 entry in flash, export + commit (block retired) | RAM kept, bit not set, retried after 5 s; bit still set after the export (owned by `flash_ring_store`, B2). |
@@ -120,7 +125,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c2_commit_without_export_is_rejected` | Commit only | `-EINVAL`. |
 | `c2_empty_export_leaves_no_active_reservation` | Export twice on an empty ring; export with 2-byte buffer | 0 bytes each, no `-EBUSY`. |
 | `c2_flush_deferred_while_export_active_then_resumes` | Push 0; export 1 entry; push 1…6; run work; commit; run work | No flash write during export; afterwards one write starting at value 1. |
-| `c2_push_dropped_when_full_during_flush` | Push 0…5; during the flash write fill the ring to 8 and push once more | Last push dropped (`dropping newest entry` logged); 4 entries in flash. |
+| `c2_push_dropped_when_full_during_flush` | Push 0…5; during the flash write fill the ring to 8 and push once more | Last push dropped (`dropping newest entry` logged); the next batch follows at once: 8 entries in flash. |
 | `c2_storage_init_error_fails_export` | Push 1; storage init `-EIO`; export; error off; export | `-EIO`; then 0. |
 | `c2_flash_peek_error_aborts_export` | 2 entries in flash; peek `-EIO`; export; error off; export | `-EIO`; then 6 bytes. |
 | `c2_sync_delegates_to_storage` | `ram_log_ring_sync()` | Storage sync called once. |
@@ -152,7 +157,10 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c3_unversioned_legacy_byte_is_migrated` | Raw setting `50` (no header) | −50 accepted, −51 rejected. |
 | `c3_corrupt_tracking_value_sets_param_fault` | Record `{55, 2, 65}` | Param fault + param error bit; default threshold applies. |
 | `c3_ram_ring_overwrites_oldest_when_no_flush_ran` | 24001 fill contacts, no work run | Count 24000; first exported timer 1. |
-| `c3_flush_moves_one_block_to_flash_at_threshold` | 23700 fill contacts; run work | 804 in flash; total 23700. |
+| `c3_flush_moves_one_block_as_soon_as_ram_holds_one` | 803 fill contacts; 1 more; 1 613 more | 0, then 804 in flash (total 804); then 2 412 in flash, total 2 417 (S20). |
+| `c3_full_flash_keeps_contacts_in_ram_until_threshold` | Fill the flash (239 × 804); 23 699 more; 1 more; export everything | Flash full, nothing overwritten and no storage-full bit below the threshold; at 23 700 one RAM block replaces the oldest flash block (storage-full bit set); export complete and in order from timer 804. |
+| `c3_flash_export_lets_ram_blocks_follow_after_the_link` | Flash full + 1 608 in RAM; link active; export the oldest flash block packet by packet; link ends | No flush during the link; afterwards one RAM block fills the freed block. |
+| `c3_no_flush_while_a_central_is_connected` | Link active; 1 608 contacts; link ends | Nothing in flash while connected; 1 608 after the link ends. |
 | `c3_export_returns_every_contact_once_in_order` | 30000 fill contacts (work every 256); export all | 30000 contacts, timers 0…29999 in order; count 0. |
 | `c3_export_abort_keeps_contacts` | 100 contacts; export; abort; commit | Count 100; commit `-EINVAL`. |
 | `c3_second_export_begin_is_busy` | 10 contacts; export; export | `-EBUSY`. |

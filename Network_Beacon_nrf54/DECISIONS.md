@@ -426,3 +426,19 @@ Persistence extends `led.c`'s existing versioned-migration chain by one
 more rung (`LED_PARAMS_STORED_SIZE` 3 -> 4) rather than a new storage key,
 since firework is conceptually one more LED behavior toggle alongside
 `led_active`/`interval_s`, not an independent feature.
+
+## 2026-11-25: Flash Store Is A Ring Of Slots On The RRAM, Without NVS (S22)
+
+`flash_ring_store.c` no longer uses NVS. With S20 (a block to flash as soon
+as RAM holds one) the store is nearly full most of the time, and there NVS
+stalled for seconds: a block fills a whole NVS sector, torn sectors from
+resets take space, and the garbage collection copies valid blocks (G7 on
+DK A, B18). The store only needs a sequence of equal blocks, and the nRF54L
+RRAM is written over without an erase. The partition is an array of slots
+(block with header and CRC-32, then a 16 B retired marker); init rebuilds
+the ring from the slot headers; there is no metadata record; progress
+within a block stays in RAM, so a reboot during an export resends at most
+the rest of one block. Each block records its sequence and boot number for
+a later export (Q14). The format changed without migration: beacons are
+read out before the update to 2.0. Settings stay on NVS.
+

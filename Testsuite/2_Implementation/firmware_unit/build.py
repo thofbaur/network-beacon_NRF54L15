@@ -55,7 +55,7 @@ COMMON_SOURCES = [
     HERE / "shim/src/shim_kernel.c",
     HERE / "shim/src/shim_drivers.c",
     HERE / "shim/src/shim_bt.c",
-    HERE / "fakes/fake_nvs.c",
+    HERE / "fakes/fake_flash.c",
     HERE / "fakes/fake_settings.c",
     HERE / "fakes/fake_peers.c",
 ]
