@@ -28,6 +28,7 @@ repository, read as they are at test time.
 | `test_a1_connect_status_payload_is_one_byte` | Logger length for `DSA_NUS_FLAG_CONNECT_STATUS` | 1. |
 | `test_a1_entry_sizes_agree[...]` | Logger `DSA_DATA_SET_LEN` / `DSA_SELF_REPORT_ENTRY_LEN` / `DSA_ECO_LOG_ENTRY_LEN`; Base `*_SET_LEN`; beacon `NETWORK_CONTACT_ENTRY_SIZE` / `SELF_REPORT_ENTRY_SIZE` / `ECO_LOG_ENTRY_SIZE` | 5 / 3 / 6 bytes, identical in all three. |
 | `test_a1_logger_frame_limit_matches_base_mtu` | Logger `MAX_NUS_RAW_PAYLOAD_LEN`; `CONFIG_BT_L2CAP_TX_MTU` in Base `prj.conf` | Both 247. |
+| `test_a1_beacon_offers_its_full_tx_mtu` | Beacon `prj.conf`: `CONFIG_BT_L2CAP_TX_MTU`, `CONFIG_BT_BUF_ACL_RX_SIZE`, `CONFIG_BT_BUF_ACL_TX_SIZE` | TX MTU 498; RX and TX buffer size ≥ MTU + 4, so the MTU exchange offers 498 (DECISIONS 2026-11-26). |
 | `test_a1_finished_marker_matches` | Text of beacon `nus.c` and Base `message_parser.c`; logger `DSA_CONTROL_FINISHED_PAYLOAD` | All contain / use `"finished"`. |
 | `test_a1_status_byte_fields_are_disjoint` | `DATA_LEVEL_MASK`, `BATTERY_LEVEL_MASK`, `ECO_MODE_MASK` | `0x0F`, `0x70`, `0x80`, no overlap (DECISIONS 2026-08-05). |
 | `test_a1_laptop_station_matches_base` | `dsa_station.py` constants; Base `radio.c` (`dsa_allowed_adv_names`, `DSA_FINISH_DISCONNECT_DELAY`), `nus.c` (`NUS_RX_IDLE_TIMEOUT`); header | Same ack magic, names `DSA`, `DSL`, idle timeout 10 s, disconnect 50 ms after `finished`, 3-byte manufacturer data, level mask `0x0F` (Q10). |

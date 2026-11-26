@@ -12,7 +12,7 @@ import re
 import pytest
 
 from cparse import parse_defines
-from repo import BASE, BASE_SRC, BEACON_SRC, COMMON_INCLUDE, dsa_logger, read_text
+from repo import BASE, BASE_SRC, BEACON, BEACON_SRC, COMMON_INCLUDE, dsa_logger, read_text
 
 FLAG_NAMES = [
     "DSA_NUS_FLAG_TIME",
@@ -96,6 +96,23 @@ def test_a1_logger_frame_limit_matches_base_mtu():
     mtu = re.search(r"^CONFIG_BT_L2CAP_TX_MTU=(\d+)", read_text(BASE / "prj.conf"), re.M)
     assert mtu, "CONFIG_BT_L2CAP_TX_MTU not set in Network_Base_nrf54/prj.conf"
     assert dsa_logger().MAX_NUS_RAW_PAYLOAD_LEN == int(mtu.group(1))
+
+
+def _conf_value(text: str, name: str) -> int:
+    m = re.search(rf"^CONFIG_{name}=(\d+)", text, re.M)
+    assert m, f"CONFIG_{name} not set"
+    return int(m.group(1))
+
+
+def test_a1_beacon_offers_its_full_tx_mtu():
+    """The stack offers min(L2CAP RX MTU, TX MTU) in the MTU exchange and
+    the RX MTU is ACL_RX_SIZE - 4: below TX MTU + 4 the beacon would offer
+    less than it can send (247 instead of 498 until 2026-11-26)."""
+    conf = read_text(BEACON / "prj.conf")
+    tx_mtu = _conf_value(conf, "BT_L2CAP_TX_MTU")
+    assert tx_mtu == 498
+    assert _conf_value(conf, "BT_BUF_ACL_RX_SIZE") >= tx_mtu + 4
+    assert _conf_value(conf, "BT_BUF_ACL_TX_SIZE") >= tx_mtu + 4
 
 
 def test_a1_finished_marker_matches(header):

@@ -74,8 +74,8 @@ hides addresses).
 
 | Case | Input | Expected result |
 |---|---|---|
-| `test_g4_unacknowledged_batch_is_resent` | Readout without the ack of the first DATA batch (beacon waits 2 s); then a normal readout | First readout ≤ 48 contacts; second contains all 500. |
-| `test_g4_disconnect_mid_transfer_loses_nothing` | Readout, disconnect after 3 acknowledged batches; wait 6 s; normal readout | Union of both = timers 1–500; ≤ 48 delivered twice. |
+| `test_g4_unacknowledged_batch_is_resent` | Readout without the ack of the first DATA batch (beacon waits 2 s); then a normal readout | First readout ≤ one batch (48 contacts at MTU 247, 98 at MTU 498); second contains all 500. |
+| `test_g4_disconnect_mid_transfer_loses_nothing` | Readout, disconnect after 3 acknowledged batches; wait 6 s; normal readout | Union of both = timers 1–500; at most one batch (48 / 98 contacts by MTU) delivered twice. |
 
 ### G5 – Handshake edge cases
 
@@ -183,3 +183,11 @@ hides addresses).
 | Input | Full readout; RTT log of DK A |
 | Implementation | `test_g17_readout_runs_on_1m_phy` |
 | Expected result | All 500 contacts and `finished`; the beacon logs `PHY updated: TX=1 RX=1` (1M; bench 2026-11-25: 2M lost the link to the laptop at −12 dBm beacon TX power, 1M read a full store at −20 dBm). |
+
+### G18 – Readout with ATT MTU 498 (Q10, option A)
+
+| | |
+|---|---|
+| Input | Full readout; RTT log of DK A; raw notifications |
+| Implementation | `test_g18_readout_uses_mtu_498` |
+| Expected result | All 500 contacts and `finished`; the beacon logs `negotiated MTU 498`; the largest contact batch carries 98 contacts (bench 2026-11-26: full fill of 65 535 in 24.1 s instead of 44.3 s with MTU 247). |

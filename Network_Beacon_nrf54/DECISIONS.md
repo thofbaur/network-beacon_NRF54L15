@@ -454,3 +454,32 @@ link at -12 and -16 dBm and could not connect at -20 dBm; with 1M it read
 the full store at all three (at -20 dBm in 225 s). The laptop Base
 (`Network_Logger+BT_PC/dsa_station.py`) cannot choose the PHY on Windows, so the
 beacon decides it.
+
+## 2026-11-26: ATT MTU 498 For The Readout (Q10, Option A)
+
+The beacon now offers ATT MTU 498 instead of 247: `CONFIG_BT_BUF_ACL_RX_SIZE`
+502 instead of 251 (`prj.conf`). The stack offers min(L2CAP RX MTU, TX MTU)
+in the MTU exchange and the RX MTU is ACL_RX_SIZE - 4, so the TX MTU of 498
+the beacon already had was never used. A contact batch now carries 98
+contacts instead of 48. The readout stays stop-and-wait (one notification,
+then the ack), so twice the batch is nearly twice the rate: bench
+2026-11-26, DK A with 65 535 synthetic contacts, laptop station, 1M PHY,
+15 ms interval: 24.1 s (2 720 contacts/s, twice) instead of 44.3 s
+(1 479 contacts/s); every contact in the log, 0 rejected, 0 unacked.
+
+The larger RX size grows the whole shared RX pool (ACL and event buffers,
+about 3.3 KB), which did not fit (RAM overflow by 2 380 bytes). The beacon
+has four ACL TX buffers instead of ten (`CONFIG_BT_BUF_ACL_TX_COUNT`,
+`CONFIG_BT_CONN_TX_MAX`): the readout has at most one notification in
+flight.
+
+The MTU is negotiated per link, so a central with the smaller MTU keeps
+working with 48 contacts per batch. The DK Base stays at 247 on purpose: it
+forwards over a UART of 115 200 baud (about 11.5 KB/s), and at 1 500
+contacts/s it already sends about 7.8 KB/s; twice the rate would exceed the
+UART. Raising the Base needs a faster UART first.
+
+Of the 652 + 81 batches of a full readout, 81 carry only 20 contacts: the
+export does not cross the end of a flash block (804 contacts = 8 x 98 + 20).
+Filling these batches from the next block would save about one tenth of the
+readout time; not done.

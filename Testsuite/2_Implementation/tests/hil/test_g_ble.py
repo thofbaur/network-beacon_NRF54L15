@@ -1,4 +1,4 @@
-"""G1-G17 - hardware tests with DK A and the computer's Bluetooth adapter.
+"""G1-G18 - hardware tests with DK A and the computer's Bluetooth adapter.
 
 DK A runs the hil beacon build (Network_Beacon_nrf54 + dsa_dev.conf +
 2_Implementation/configs/hil.conf): after every reset it holds 500 synthetic contacts
@@ -144,6 +144,12 @@ def test_g3_readout_drains_the_store(hil_beacon, nearby):
         assert level == 0, "data level not back to 0 after drain"
 
 
+def batch_contacts(mtu: int) -> int:
+    """Contacts in a full DATA batch: ATT header 3, flag + count 2, 5 bytes
+    per contact (48 at MTU 247, 98 at MTU 498)."""
+    return ((mtu or 247) - 3 - 2) // 5
+
+
 def test_g4_unacknowledged_batch_is_resent(hil_beacon, nearby):
     def withhold_first_data_ack(flag, count, index):
         if flag == frames.FLAG_DATA and index == 0:
@@ -151,7 +157,7 @@ def test_g4_unacknowledged_batch_is_resent(hil_beacon, nearby):
         return frames.ack(flag, count)
 
     first = full_readout(hil_beacon, ack_policy=withhold_first_data_ack)
-    assert len(first.contacts) <= 48, "beacon must stop contact export after a missing ack"
+    assert len(first.contacts) <= batch_contacts(first.mtu), "beacon must stop contact export after a missing ack"
     second = full_readout(hil_beacon)
     problems = synthetic.check_complete(nearby.own(second.contacts), N)
     assert not problems, "after a missing ack: " + "; ".join(problems)
@@ -165,7 +171,7 @@ def test_g4_disconnect_mid_transfer_loses_nothing(hil_beacon, nearby):
     timers = {t for _, t, _ in first_own} | {t for _, t, _ in second_own}
     assert timers == set(range(1, N + 1)), "contacts lost after an interrupted transfer"
     resent = {t for _, t, _ in first_own} & {t for _, t, _ in second_own}
-    assert len(resent) <= 48, "only the unacknowledged batch may be sent twice"
+    assert len(resent) <= batch_contacts(first.mtu), "only the unacknowledged batch may be sent twice"
 
 
 def test_g5_start_before_notifications_is_ignored(hil_beacon, nearby):
@@ -504,3 +510,21 @@ def test_g17_readout_runs_on_1m_phy(hil_beacon, nearby):
     assert result.finished and len(nearby.own(result.contacts)) == N
     m = hil_beacon.dut_a.wait_for(r"PHY updated: TX=(\d+) RX=(\d+)", timeout=5)
     assert (m.group(1), m.group(2)) == ("1", "1"), f"PHY TX={m.group(1)} RX={m.group(2)}, expected 1M (1)"
+
+
+G18_MTU = 498  # CONFIG_BT_L2CAP_TX_MTU of the beacon
+G18_BATCH = batch_contacts(G18_MTU)  # 98
+
+
+@pytest.mark.ble
+def test_g18_readout_uses_mtu_498(hil_beacon, nearby):
+    """Option A (2026-11-26): the beacon offers ATT MTU 498, the laptop
+    central accepts it, a contact batch carries 98 contacts instead of 48
+    (about twice the throughput of the stop-and-wait readout)."""
+    hil_beacon.dut_a.clear()
+    result = full_readout(hil_beacon)
+    assert result.finished and len(nearby.own(result.contacts)) == N
+    m = hil_beacon.dut_a.wait_for(r"negotiated MTU (\d+)", timeout=5)
+    assert int(m.group(1)) == G18_MTU, f"negotiated MTU {m.group(1)}, expected {G18_MTU}"
+    batches = [n[1] for n in result.notifications if n and n[0] == 0x02]
+    assert batches and max(batches) == G18_BATCH, f"largest contact batch {max(batches, default=0)}, expected {G18_BATCH}"
