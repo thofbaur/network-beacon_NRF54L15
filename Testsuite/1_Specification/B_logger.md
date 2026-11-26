@@ -159,9 +159,9 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 
 | | |
 |---|---|
-| What is tested | `Network_Logger+BT_PC/dsa_station.py`: advertisement filter, one readout over a link, the station loop, parallel readouts (S23). |
+| What is tested | `Network_Logger+BT_PC/dsa_station.py`: advertisement filter, one readout over a link, the station loop, parallel readouts (S23); `Last_Beacon_State.log`, the GUI's `StationController` and its HTTP API (`station_gui.py`, Q15). |
 | Input signal | `FakeLink`: plays the beacon's side of a readout (on `"st"` it sends TIME_CONTACTS_VOLTAGE, then each batch after the ack of the previous one, then `finished`; optionally drops the link, fails the ack write or stays silent). `FakeScanner`: replays advertisements to the scan callback. Parallel readouts: `SlowLink` (a `FakeLink` that answers each ack after a delay, so links overlap, and records which links are open and whether the beacon's last write was synced when its ack was written), `ManyScanner` (every scan sees all given beacons at level 5), 20 batches of 48 contacts per beacon. Advertisements as bleak delivers them (manufacturer data: first two bytes as company ID). |
-| Implementation | `2_Implementation/tests/logger/test_b7_station.py` |
+| Implementation | `2_Implementation/tests/logger/test_b7_station.py`, `test_b7_station_gui.py` (Q15: a scanner that stays open and delivers advertisements on demand, links answering each ack after a delay, a fake clock for the state file) |
 | Automated | ✅ every commit (no Bluetooth adapter needed) |
 
 | Case | Input | Expected result |
@@ -191,4 +191,28 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_parallel_stop_keeps_unacked_batches_on_the_beacons` | 3 beacons with 200 batches, the station cancelled after 0.3 s (Ctrl+C) | All links closed; no ack before its sync; no `Transfer complete`. |
 | `test_b7_parallel_shared_log_file_has_every_line` | 3 beacons at once into the real `LogOutput` | Every line in the B4 format; per ID 480 contacts, `Status` first, `Transfer complete` last. |
 | `test_b7_parallel_must_be_positive` | `parallel=0` | `ValueError`. |
+| `test_b7_state_decodes_battery_and_status` | Network status 0x05–0x35, 0x85; radio status 0x00, 0x24, 0x7F | Battery ok / low / very low / critical (eco bit ignored); status names of bits 0–6, `-` for none. |
+| `test_b7_state_readout_is_written_at_once_with_all_columns` | One finished readout (uptime, voltage, 2 self-reports, 1 eco session) | `Last_Beacon_State.log` written at once: two comment lines, the 14-column header, the row with every value; no temporary file left. |
+| `test_b7_state_advertisements_alone_are_written_at_most_every_5_min` | Advertisements at 0, 299, 300, 310 s | File written at 300 s, not before; `flush()` writes what is pending. |
+| `test_b7_state_connection_failure_keeps_the_last_readout` | Readout, then a failed connection | Result `connection failed`, last readout unchanged; never read: empty (sorts first). |
+| `test_b7_state_is_read_at_start` | File with a comment, an older column order, a broken line, a non-numeric ID | One beacon loaded by header names, 2 lines skipped; written and read again unchanged. |
+| `test_b7_state_write_failure_does_not_stop_the_readout` | Folder path is a file | Error reported, no exception, the row kept in memory. |
+| `test_b7_station_cli_loop_writes_the_state_file` | `run_station` with a state store, a level-5 and a level-1 beacon | The readout in the file (finished, voltage, battery); the unread beacon after `flush()`. |
+| `test_b7_controller_settings_are_checked` | Settings with bad level, parallel, mode, name, ID, key, type | `ValueError`; IDs sorted and unique. |
+| `test_b7_controller_reads_nothing_until_started` | A beacon in range, station stopped | No readout, shown as `to read`; read after Start. |
+| `test_b7_controller_collects_before_the_first_pick` | Mode oldest; a read beacon, 20 ms later one never read | The never-read beacon is read first (collection window after Start). |
+| `test_b7_controller_oldest_first_order` | 4 beacons, read out 2026-11-26, -20, -25 and never; one link | Order: never, -20, -25, -26. |
+| `test_b7_controller_default_order_is_level_then_rssi` | Levels 3, 5, 5 with RSSI −50, −80, −60 | Order: level 5 / −60, level 5 / −80, level 3. |
+| `test_b7_controller_shows_why_a_beacon_is_not_read` | Only DSA, level 3; a DSL, a level-2 beacon, then an ID list | `type DSL not selected`, `level 2 below 3`, `to read`, `not in the ID list`. |
+| `test_b7_controller_only_listed_ids_and_an_empty_list_reads_nothing` | Mode IDs with an empty list, then IDs 2, 3 | Nothing read; then 2 and 3, never 1. |
+| `test_b7_controller_reads_again_only_after_a_new_advertisement` | One beacon, one advertisement | One readout, then `read out, waiting for its next advertisement`; read again after the next advertisement. |
+| `test_b7_controller_keeps_the_parallel_limit_and_applies_changes_to_the_next_pick` | 6 beacons, parallel 2, then 3 | At most 2 links, then 3. |
+| `test_b7_controller_stop_after_current_finishes_the_running_readouts` | 4 beacons, parallel 2, stop after current | The 2 running readouts finish, none starts; mode `stopping`, then `stopped`. |
+| `test_b7_controller_stop_now_ends_the_links_without_losing_acked_batches` | 3 long readouts, stop now | All links closed, no ack before its sync, result `stopped` in the state file, no `Transfer complete`. |
+| `test_b7_controller_retries_a_failed_connection_later` | The first connect fails | Failure noted, the beacon read after the retry delay. |
+| `test_b7_controller_snapshot_shows_progress_and_load` | A long readout running | Snapshot (JSON) with contacts, reported, rate; load with 2 in range, 1 link busy. |
+| `test_b7_http_api` | Real server on a free port: GET `/`, `/api/status`, `/api/beacons`; POST settings (good, bad), start, stop now; unknown path | Page, status, beacon table; settings applied or 400; start and stop work; 404. |
+| `test_b7_http_refuses_foreign_requests[...]` | POST without `X-DSA-Station`; foreign `Host` (POST and GET); PUT | 403, 403, 403, 405; the station stays stopped. |
+| `test_b7_http_listens_on_localhost_only` | Server started | Bound to 127.0.0.1 only. |
+| `test_b7_page_uses_only_the_api_routes` | `station_gui.html` | Uses the five routes and the header; loads nothing from outside. |
 | `test_b7_log_file_format_and_sync` | A readout into the real `LogOutput` | 10 lines in the B4 format with ID 7. |

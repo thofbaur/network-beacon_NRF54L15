@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -129,17 +130,22 @@ class ReadoutResult:
     idle_timeout: bool = False
     disconnected_by_beacon: bool = False
     reported_contacts: Optional[int] = None  # Contact Count of TIME_CONTACTS_VOLTAGE
+    uptime_s: Optional[int] = None  # Current Timer of TIME_CONTACTS_VOLTAGE
+    voltage_mv: Optional[int] = None  # Voltage of TIME_CONTACTS_VOLTAGE
     duration_s: float = 0.0
 
-    def summary(self) -> str:
+    @property
+    def end(self) -> str:
         if self.finished:
-            end = "finished"
-        elif self.idle_timeout:
-            end = "idle timeout"
-        elif self.disconnected_by_beacon:
-            end = "link lost"
-        else:
-            end = "stopped"
+            return "finished"
+        if self.idle_timeout:
+            return "idle timeout"
+        if self.disconnected_by_beacon:
+            return "link lost"
+        return "stopped"
+
+    def summary(self) -> str:
+        end = self.end
         parts = [f"ID {self.beacon_id}: {self.contacts} contacts"]
         if self.reported_contacts is not None:
             parts.append(f"of {self.reported_contacts} reported")
@@ -194,9 +200,12 @@ class BleakLink:
 
 
 async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeout: float = IDLE_TIMEOUT_S,
-                      clock: Callable[[], float] = time.monotonic) -> ReadoutResult:
+                      clock: Callable[[], float] = time.monotonic,
+                      progress: Optional[Callable[[ReadoutResult], None]] = None) -> ReadoutResult:
     """One readout over a connected link. Every batch is on the disk before
-    its ack is written; the beacon deletes only acknowledged batches."""
+    its ack is written; the beacon deletes only acknowledged batches.
+    `progress` is called with the result so far after every logged
+    notification (the GUI shows it)."""
     result = ReadoutResult(advert.beacon_id)
     beacon = str(advert.beacon_id)
     t0 = clock()
@@ -234,7 +243,9 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
         if lines:
             write(flag, payload, lines)
         if flag == DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE:
+            result.uptime_s = int(lines[0].split(": ")[1])
             result.reported_contacts = int(lines[1].split(": ")[1])
+            result.voltage_mv = int(lines[2].split(": ")[1])
         if flag in ACKABLE_FLAGS:
             result.batches += 1
             count = payload[0]
@@ -250,6 +261,8 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
                 result.unacked += 1
                 result.disconnected_by_beacon = True
                 break
+        if progress is not None:
+            progress(result)
         if flag == DSA_NUS_FLAG_CONTROL and lines:
             result.finished = True
             break
@@ -265,9 +278,130 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
     return result
 
 
+STATE_FILE = "Last_Beacon_State.log"
+STATE_COLUMNS = ("id", "type", "last_readout", "result", "self_reports", "eco_sessions", "voltage_mv", "battery",
+                 "status_byte", "status", "uptime_s", "last_seen", "rssi", "level")
+# Bits of the advertised radio status byte (shared/common_include.h RADIO_STATUS_*, device.h STORAGE_STATUS_*)
+STATUS_BITS = ((0, "scan error"), (1, "NUS error"), (2, "storage full"), (3, "parameter error"),
+               (4, "storage error"), (5, "motion unavailable"), (6, "motion probe timeout"))
+BATTERY_MASK = 0x70  # BATTERY_LEVEL_MASK, P_SHIFT_STATUS_BATTERY 4
+BATTERY_NAMES = ("ok", "low", "very low", "critical")  # < 2900, < 2750, < 2550 mV
+ADVERT_WRITE_INTERVAL_S = 300.0  # advertisement values reach the file at most every 5 min
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+def status_text(radio_status: int) -> str:
+    return ",".join(name for bit, name in STATUS_BITS if radio_status & (1 << bit)) or "-"
+
+
+def battery_text(network_status: int) -> str:
+    level = (network_status & BATTERY_MASK) >> 4
+    return BATTERY_NAMES[level] if level < len(BATTERY_NAMES) else str(level)
+
+
+class BeaconStateStore:
+    """`Last_Beacon_State.log`: one line per beacon, the last readout and
+    the last advertisement (Q15). Read at start, rewritten after every
+    readout; advertisement values alone at most every `write_interval`
+    seconds. Written to a temporary file, synced, then renamed over the
+    old one, so a crash leaves the old or the new file, never half of one.
+    A failed write never stops a readout: it is reported in `error` and
+    tried again with the next update."""
+
+    def __init__(self, folder: Path, clock: Callable[[], float] = time.time,
+                 write_interval: float = ADVERT_WRITE_INTERVAL_S) -> None:
+        self.path = Path(folder) / STATE_FILE
+        self.clock = clock
+        self.write_interval = write_interval
+        self.rows: dict[int, dict[str, str]] = {}
+        self.skipped = 0  # unreadable lines at load
+        self.error: Optional[str] = None
+        self._dirty = False
+        self._written = clock()
+
+    def _now(self) -> str:
+        return time.strftime(TIME_FORMAT, time.localtime(self.clock()))
+
+    def load(self) -> None:
+        if not self.path.exists():
+            return
+        header: Optional[list[str]] = None
+        for line in self.path.read_text(encoding="utf-8").splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            cells = line.split(";")
+            if header is None:
+                header = cells
+                continue
+            if len(cells) != len(header) or not cells[0].isdigit():
+                self.skipped += 1
+                continue
+            row = dict(zip(header, cells))
+            self.rows[int(row["id"])] = {c: row.get(c, "") for c in STATE_COLUMNS}
+
+    def _row(self, beacon_id: int) -> dict[str, str]:
+        return self.rows.setdefault(beacon_id, {c: "" for c in STATE_COLUMNS} | {"id": str(beacon_id)})
+
+    def _advert(self, advert: Advert) -> dict[str, str]:
+        row = self._row(advert.beacon_id)
+        row.update(type=advert.name, battery=battery_text(advert.network_status),
+                   status_byte=f"0x{advert.radio_status:02X}", status=status_text(advert.radio_status),
+                   last_seen=self._now(), rssi=str(advert.rssi), level=str(advert.level))
+        return row
+
+    def record_advert(self, advert: Advert) -> None:
+        self._advert(advert)
+        self._dirty = True
+        if self.clock() - self._written >= self.write_interval:
+            self.write()
+
+    def record_readout(self, advert: Advert, result: ReadoutResult) -> None:
+        row = self._advert(advert)
+        row.update(last_readout=self._now(), result=result.end, self_reports=str(result.self_reports),
+                   eco_sessions=str(result.eco_sessions))
+        if result.voltage_mv is not None:
+            row["voltage_mv"] = str(result.voltage_mv)
+        if result.uptime_s is not None:
+            row["uptime_s"] = str(result.uptime_s)
+        self.write()
+
+    def record_failure(self, advert: Advert) -> None:
+        """Connection failed: no readout, the last one stays the last."""
+        self._advert(advert)["result"] = "connection failed"
+        self.write()
+
+    def last_readout(self, beacon_id: int) -> str:
+        """Time of the last readout as text ('' if never: sorts first)."""
+        return self.rows.get(beacon_id, {}).get("last_readout", "")
+
+    def flush(self) -> None:
+        if self._dirty:
+            self.write()
+
+    def write(self) -> None:
+        lines = [f"# {STATE_FILE} - dsa_station.py, one line per beacon, rewritten after every readout",
+                 f"# updated {self._now()}", ";".join(STATE_COLUMNS)]
+        lines += [";".join(self.rows[i].get(c, "") for c in STATE_COLUMNS) for i in sorted(self.rows)]
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                f.write("\n".join(lines) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except OSError as exc:
+            self.error = f"{self.path}: {exc}"
+            return
+        self.error = None
+        self._dirty = False
+        self._written = self.clock()
+
+
 async def scan_for_beacon(level: int, target: Optional[int], names: Iterable[str] = DEFAULT_NAMES,
                           timeout: Optional[float] = None, scanner_factory: Optional[Callable] = None,
-                          accept: Optional[Callable[[Advert], bool]] = None) -> Optional[Advert]:
+                          accept: Optional[Callable[[Advert], bool]] = None,
+                          seen: Optional[Callable[[Advert], None]] = None) -> Optional[Advert]:
     """The first beacon to read out, seen after the scan started (a fresh
     scan for every readout, so an advertisement from before the last
     readout is never used again). `accept` is asked when the advertisement
@@ -282,6 +416,8 @@ async def scan_for_beacon(level: int, target: Optional[int], names: Iterable[str
 
     def callback(device, adv) -> None:
         advert = parse_advert(adv.local_name, adv.manufacturer_data, adv.rssi, device, names)
+        if advert is not None and seen is not None:
+            seen(advert)
         if advert is not None and should_read(advert, level, target) and (accept is None or accept(advert)):
             found.put_nowait(advert)
 
@@ -296,7 +432,8 @@ async def run_station(output: LogOutput, level: int = DEFAULT_LEVEL, target: Opt
                       names: Iterable[str] = DEFAULT_NAMES, readouts: Optional[int] = None,
                       scan_timeout: Optional[float] = None, link_factory: Callable = BleakLink,
                       scanner_factory: Optional[Callable] = None,
-                      report: Callable[[str], None] = print, parallel: int = 1) -> list[ReadoutResult]:
+                      report: Callable[[str], None] = print, parallel: int = 1,
+                      state: Optional[BeaconStateStore] = None) -> list[ReadoutResult]:
     """Read out beacons, up to `parallel` at the same time (S23), until
     `readouts` readouts have finished (None: until stopped), or no beacon to
     read was seen for `scan_timeout` seconds while none was being read.
@@ -307,7 +444,8 @@ async def run_station(output: LogOutput, level: int = DEFAULT_LEVEL, target: Opt
     level is then current). All links write into the one log: each batch is
     written and synced in one step of the event loop, so lines of different
     beacons interleave only between batches, every line carries its ID, and
-    every ack follows the sync of its own batch."""
+    every ack follows the sync of its own batch. With `state`, every
+    advertisement and every readout goes into Last_Beacon_State.log."""
     if parallel < 1:
         raise ValueError("parallel must be at least 1")
     results: list[ReadoutResult] = []
@@ -324,12 +462,16 @@ async def run_station(output: LogOutput, level: int = DEFAULT_LEVEL, target: Opt
                 result = await read_beacon(link, advert, output)
         except Exception as exc:  # noqa: BLE001 - bleak/OS errors; the beacon keeps its data
             report(f"ID {advert.beacon_id}: connection failed ({exc!r:.120})")
+            if state is not None:
+                state.record_failure(advert)
             await asyncio.sleep(RETRY_DELAY_S)  # holds the link: no instant retry
             return
         finally:
             active.pop(advert.beacon_id, None)
             ended += 1
         results.append(result)
+        if state is not None:
+            state.record_readout(advert, result)
         report(result.summary())
 
     try:
@@ -339,7 +481,8 @@ async def run_station(output: LogOutput, level: int = DEFAULT_LEVEL, target: Opt
                 continue
             busy_before, ended_before = bool(active), ended
             advert = await scan_for_beacon(level, target, names, scan_timeout, scanner_factory,
-                                           accept=lambda a: a.beacon_id not in active)
+                                           accept=lambda a: a.beacon_id not in active,
+                                           seen=state.record_advert if state is not None else None)
             if advert is None:
                 if active or busy_before or ended != ended_before:
                     continue  # a beacon was being read during the scan: not idle yet
@@ -383,10 +526,12 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     output = LogOutput(args.output_dir)
     output.open()
-    print(f"Logging to {output.path}")
+    state = BeaconStateStore(args.output_dir)
+    state.load()
+    print(f"Logging to {output.path}, beacon states in {state.path} ({len(state.rows)} known)")
     try:
         asyncio.run(run_station(output, args.level, args.target, args.name or DEFAULT_NAMES, args.readouts,
-                                parallel=args.parallel))
+                                parallel=args.parallel, state=state))
     except KeyboardInterrupt:
         # Every acknowledged batch is already on the disk; the rest stays on
         # the beacon and comes with its next readout.
@@ -396,6 +541,9 @@ def main(argv: list[str]) -> int:
         return 1
     finally:
         output.close()
+        state.flush()
+        if state.error:
+            print(f"Error writing the beacon states: {state.error}", file=sys.stderr)
     return 0
 
 

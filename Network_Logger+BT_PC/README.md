@@ -16,6 +16,10 @@ fixes B8).
   (Release 2.0, S23): with many beacons in range one link cannot keep up.
   They write into the same log file; every line carries its beacon ID, and
   a beacon is never read on two links at once.
+- `Last_Beacon_State.log` (next to the log) keeps one line per beacon: the
+  last readout (time, result, self-reports, eco sessions, voltage, uptime)
+  and the last advertisement (battery, status, RSSI, data level). It is
+  read at start and rewritten after every readout (Release 2.0, Q15).
 
 ## Setup
 
@@ -25,7 +29,24 @@ Python 3.10 or newer, then:
 pip install -r requirements.txt
 ```
 
-## Use
+## GUI
+
+```
+python station_gui.py                 # opens http://127.0.0.1:8154 in the browser
+python station_gui.py --port 8200 --output-dir D:\logs --no-browser
+```
+
+The page starts and stops the readout (stop after the current readouts, or
+stop now) and sets the minimum data level, the parallel readouts, the types
+DSA / DSL and which beacons: every one, only listed IDs (`48, 52, 130-135`),
+or the one read out longest ago first (reads until stopped). It shows the
+running readouts, every beacon in range with the reason why it is or is not
+read, the finished readouts, and `Last_Beacon_State.log` as a sortable,
+filterable table (tab *Beacon states*). Settings apply from the next pick.
+The page is served on 127.0.0.1 only and needs no extra package. Ctrl+C in
+the console ends the station.
+
+## Command line
 
 ```
 python dsa_station.py                 # read every beacon at data level 3 or higher
@@ -47,5 +68,5 @@ disk. The console prints one summary line per readout, for example
 
 ## Tests
 
-`Testsuite`: B7 (without hardware), A1 (constants against the Base
+`Testsuite`: B7 (without hardware; station, state file, GUI controller and HTTP API), A1 (constants against the Base
 firmware), G16 and G17 (with DK A).

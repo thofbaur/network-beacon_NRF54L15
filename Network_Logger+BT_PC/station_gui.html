@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSA Station</title>
+<style>
+:root {
+  --bg: #F4F5F7; --panel: #FFFFFF; --text: #15181D; --muted: #5B6472; --line: #DDE1E7; --line-strong: #C9CED6;
+  --accent: #1F5FD1; --accent-soft: #E8EFFC; --accent-text: #16479E; --ok: #1C7C4A; --ok-soft: #E3F4EA;
+  --warn: #9A5B00; --warn-soft: #FDF1DC; --bad: #B42318; --bad-soft: #FDE7E5; --bar: #E6E9EE;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111318; --panel: #1A1D24; --text: #E7EAF0; --muted: #9AA3B2; --line: #2C313B; --line-strong: #3A404C;
+    --accent: #6C9BF0; --accent-soft: #1E2A42; --accent-text: #A9C4F7; --ok: #5CC98C; --ok-soft: #173326;
+    --warn: #E5A84B; --warn-soft: #3A2C14; --bad: #F08A80; --bad-soft: #3D1E1B; --bar: #2C313B;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 14px 20px;
+  background: var(--panel); border-bottom: 1px solid var(--line); }
+header h1 { margin: 0; font-size: 18px; }
+header .sub { color: var(--muted); font-size: 13px; }
+nav { display: flex; gap: 4px; }
+nav button { border: 0; background: none; color: var(--muted); font: 600 14px inherit; padding: 8px 12px;
+  border-radius: 6px; cursor: pointer; }
+nav button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.status { margin-left: auto; display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+.pill { padding: 3px 10px; border-radius: 999px; font-weight: 600; font-size: 13px; }
+.pill.running { background: var(--ok-soft); color: var(--ok); }
+.pill.stopping { background: var(--warn-soft); color: var(--warn); }
+.pill.stopped { background: var(--bar); color: var(--muted); }
+main { padding: 16px 20px 40px; max-width: 1500px; margin: 0 auto; }
+.grid { display: grid; grid-template-columns: minmax(300px, 380px) 1fr; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .grid { grid-template-columns: 1fr; } main { padding: 12px 16px 32px; } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+.panel + .panel { margin-top: 16px; }
+.panel h2 { margin: 0 0 12px; font-size: 15px; }
+.panel h2 small { font-weight: 400; color: var(--muted); margin-left: 8px; }
+.field { margin-top: 16px; }
+.field > label, .field > .label { display: block; font-weight: 600; margin-bottom: 6px; }
+.hint { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
+.row { display: flex; flex-wrap: wrap; gap: 6px; }
+button.btn { height: 40px; padding: 0 16px; border-radius: 8px; font: 600 14px inherit; cursor: pointer;
+  border: 1px solid var(--line-strong); background: var(--panel); color: var(--text); }
+button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.btn.danger { color: var(--bad); }
+button.btn:disabled { opacity: .45; cursor: default; }
+button.seg { min-width: 40px; height: 36px; border-radius: 8px; border: 1px solid var(--line-strong);
+  background: var(--panel); color: var(--text); font: 600 14px inherit; cursor: pointer; }
+button.seg[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:focus-visible, input:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
+.choice { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; cursor: pointer; }
+.choice input { margin-top: 3px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.chip button { border: 0; background: none; color: inherit; cursor: pointer; font-size: 15px; padding: 0 4px; }
+input[type=text], input[type=search] { height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-strong);
+  background: var(--panel); color: var(--text); font: inherit; }
+.links { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.link { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.link .top { display: flex; justify-content: space-between; font-weight: 600; }
+.link .meta { color: var(--muted); font-size: 12.5px; }
+.bar { height: 6px; border-radius: 3px; background: var(--bar); margin: 8px 0 6px; overflow: hidden; }
+.bar > div { height: 100%; background: var(--accent); }
+.empty { color: var(--muted); padding: 8px 0; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-size: 12.5px; color: var(--muted); font-weight: 600; cursor: pointer; user-select: none; position: sticky; top: 0;
+  background: var(--panel); }
+th[aria-sort="ascending"]::after { content: " ▲"; }
+th[aria-sort="descending"]::after { content: " ▼"; }
+td.num, th.num { text-align: right; }
+.scroll { overflow: auto; max-height: 520px; }
+.tag { padding: 1px 8px; border-radius: 999px; font-size: 12.5px; font-weight: 600; }
+.tag.read { background: var(--ok-soft); color: var(--ok); }
+.tag.next { background: var(--accent-soft); color: var(--accent-text); }
+.tag.skip { background: var(--bar); color: var(--muted); }
+.tag.warn { background: var(--warn-soft); color: var(--warn); }
+.tag.bad { background: var(--bad-soft); color: var(--bad); }
+.kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.kpi { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.kpi .v { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.kpi .l { color: var(--muted); font-size: 12.5px; }
+ol.finished { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; font-size: 13px; }
+ol.finished li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+ol.finished time { color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
+.alert { background: var(--bad-soft); color: var(--bad); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }
+.filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+.filters label { display: flex; align-items: center; gap: 6px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>DSA Station</h1>
+    <div class="sub">Laptop Base · reads beacons over Bluetooth</div>
+  </div>
+  <nav role="tablist">
+    <button role="tab" id="tab-readout" aria-selected="true" aria-controls="view-readout">Readout</button>
+    <button role="tab" id="tab-beacons" aria-selected="false" aria-controls="view-beacons">Beacon states</button>
+  </nav>
+  <div class="status"><span id="mode" class="pill stopped">Stopped</span><span id="logfile"></span></div>
+</header>
+
+<main>
+<div id="alerts"></div>
+
+<section id="view-readout" role="tabpanel" aria-labelledby="tab-readout">
+<div class="grid">
+  <div>
+    <div class="panel">
+      <h2>Control</h2>
+      <div class="row">
+        <button class="btn primary" id="start">Start readout</button>
+        <button class="btn" id="stop-after">Stop after current</button>
+        <button class="btn danger" id="stop-now">Stop now</button>
+      </div>
+      <p class="hint">Stopping is safe at any time: every acknowledged batch is on the disk, the rest stays on the beacon for its next readout.</p>
+
+      <div class="field">
+        <span class="label" id="level-label">Minimum data level</span>
+        <div class="row" id="levels" role="group" aria-labelledby="level-label"></div>
+        <p class="hint" id="level-hint"></p>
+      </div>
+
+      <div class="field">
+        <span class="label" id="parallel-label">Parallel readouts</span>
+        <div class="row" id="parallels" role="group" aria-labelledby="parallel-label"></div>
+        <p class="hint">Beacons read at the same time. On every link each batch is on the disk before it is acknowledged; all links write to the same log.</p>
+      </div>
+
+      <div class="field">
+        <span class="label">Beacon types</span>
+        <div class="row">
+          <label class="choice"><input type="checkbox" id="name-DSA"> DSA</label>
+          <label class="choice" style="margin-left:16px"><input type="checkbox" id="name-DSL"> DSL</label>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="label">Which beacons</span>
+        <label class="choice"><input type="radio" name="mode" value="all"> Every beacon of the selected types</label>
+        <label class="choice"><input type="radio" name="mode" value="ids"> Only these IDs</label>
+        <div id="ids-box" style="margin-left:24px">
+          <div class="row">
+            <input type="text" id="id-input" placeholder="e.g. 48, 52, 130-135" aria-label="Beacon IDs to add" style="flex:1;min-width:0">
+            <button class="btn" id="id-add">Add</button>
+          </div>
+          <div class="chips" id="chips"></div>
+          <p class="hint" id="ids-empty">No ID yet: nothing will be read.</p>
+        </div>
+        <label class="choice"><input type="radio" name="mode" value="oldest">
+          <span>Longest not read out first<br><span class="hint" style="margin:0">Reads every beacon of the selected types at the minimum level, until stopped. When several are in range, the one read out longest ago goes first; beacons never read out come first.</span></span></label>
+      </div>
+      <p class="hint">Changes apply from the next pick. A readout in progress finishes with the settings it started with.</p>
+    </div>
+  </div>
+
+  <div>
+    <div class="panel">
+      <h2>Reading <span id="busy">0 of 0</span> links <small id="rate"></small></h2>
+      <div class="links" id="links"></div>
+    </div>
+    <div class="panel">
+      <h2>Load</h2>
+      <div class="kpis" id="kpis"></div>
+    </div>
+    <div class="panel">
+      <h2>Beacons in range <small id="range-sub"></small></h2>
+      <div class="scroll">
+        <table id="range-table"><thead></thead><tbody></tbody></table>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Finished readouts</h2>
+      <ol class="finished" id="finished"></ol>
+    </div>
+  </div>
+</div>
+</section>
+
+<section id="view-beacons" role="tabpanel" aria-labelledby="tab-beacons" hidden>
+  <div class="panel">
+    <h2>Last_Beacon_State.log <small id="state-sub"></small></h2>
+    <div class="filters">
+      <input type="search" id="filter-text" placeholder="Filter (ID, status, …)" aria-label="Filter">
+      <label><input type="checkbox" id="filter-dsa" checked> DSA</label>
+      <label><input type="checkbox" id="filter-dsl" checked> DSL</label>
+      <label><input type="checkbox" id="filter-battery"> Battery not ok</label>
+      <label><input type="checkbox" id="filter-status"> Status message</label>
+      <label><input type="checkbox" id="filter-failed"> Not finished or never read</label>
+    </div>
+    <div class="scroll" style="max-height:none">
+      <table id="state-table"><thead></thead><tbody></tbody></table>
+    </div>
+  </div>
+</section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const fmt = (n) => (n === null || n === undefined || n === "") ? "" : Number(n).toLocaleString("en-US").replace(/,/g, " ");
+let snap = null;
+let beacons = {columns: [], rows: []};
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json", "X-DSA-Station": "1"},
+                                          body: JSON.stringify(body)};
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+async function post(path, body) {
+  try { snap = await api(path, body); render(); }
+  catch (e) { showAlert(e.message); }
+}
+
+function showAlert(text) {
+  $("alerts").innerHTML = text ? `<div class="alert">${esc(text)}</div>` : "";
+}
+
+// ---- controls ------------------------------------------------------------
+function segButtons(el, values, current, key) {
+  el.innerHTML = values.map((n) => `<button class="seg" aria-pressed="${n === current}" data-v="${n}">${n}</button>`).join("");
+  el.querySelectorAll("button").forEach((b) => b.onclick = () => post("/api/settings", {[key]: Number(b.dataset.v)}));
+}
+
+function parseIds(text) {
+  const out = [];
+  for (const part of String(text).split(/[\s,;]+/)) {
+    const m = part.match(/^(\d+)(?:-(\d+))?$/);
+    if (!m) continue;
+    const a = Number(m[1]), b = m[2] ? Number(m[2]) : a;
+    for (let i = Math.min(a, b); i <= Math.max(a, b) && i <= 255; i++) out.push(i);
+  }
+  return out;
+}
+
+$("start").onclick = () => post("/api/start", {});
+$("stop-after").onclick = () => post("/api/stop", {now: false});
+$("stop-now").onclick = () => post("/api/stop", {now: true});
+for (const name of ["DSA", "DSL"]) {
+  $("name-" + name).onchange = () => {
+    const names = ["DSA", "DSL"].filter((n) => $("name-" + n).checked);
+    post("/api/settings", {names});
+  };
+}
+document.querySelectorAll("input[name=mode]").forEach((r) => r.onchange = () => post("/api/settings", {mode: r.value}));
+function addIds() {
+  const add = parseIds($("id-input").value);
+  if (!add.length) return;
+  const ids = [...new Set([...(snap ? snap.settings.ids : []), ...add])];
+  $("id-input").value = "";
+  post("/api/settings", {ids, mode: "ids"});
+}
+$("id-add").onclick = addIds;
+$("id-input").onkeydown = (e) => { if (e.key === "Enter") addIds(); };
+
+// ---- tables ----------------------------------------------------------------
+const sorts = {};
+function sortable(table, cols, rows, key, defaultCol) {
+  const s = sorts[key] || (sorts[key] = {col: defaultCol, dir: 1});
+  const head = table.querySelector("thead");
+  head.innerHTML = "<tr>" + cols.map((c, i) =>
+    `<th data-i="${i}" class="${c.num ? "num" : ""}" aria-sort="${s.col === i ? (s.dir > 0 ? "ascending" : "descending") : "none"}">${esc(c.label)}</th>`).join("") + "</tr>";
+  head.querySelectorAll("th").forEach((th) => th.onclick = () => {
+    const i = Number(th.dataset.i);
+    sorts[key] = {col: i, dir: s.col === i ? -s.dir : 1};
+    renderAll();
+  });
+  const c = cols[s.col];
+  const val = (r) => c.sort ? c.sort(r) : c.get(r);
+  return [...rows].sort((a, b) => {
+    let x = val(a), y = val(b);
+    if (c.num) { x = x === "" || x === null ? -Infinity : Number(x); y = y === "" || y === null ? -Infinity : Number(y); }
+    else { x = String(x ?? ""); y = String(y ?? ""); }
+    return (x < y ? -1 : x > y ? 1 : 0) * s.dir;
+  });
+}
+
+function reasonTag(r) {
+  const cls = r.reason === "reading" ? "read" : r.reason === "to read" ? "next" : r.reason.startsWith("connection") ? "warn" : "skip";
+  const text = r.reason === "to read" && r.order ? `to read (#${r.order})` : r.reason;
+  return `<span class="tag ${cls}">${esc(text)}</span>`;
+}
+
+function renderRange() {
+  const cols = [
+    {label: "ID", get: (r) => r.id, num: true},
+    {label: "Type", get: (r) => r.type},
+    {label: "Level", get: (r) => r.level, num: true},
+    {label: "RSSI", get: (r) => r.rssi, num: true, show: (r) => `${r.rssi} dBm`},
+    {label: "Last read out", get: (r) => r.last_readout || "never"},
+    {label: "Heard", get: (r) => r.heard_s, num: true, show: (r) => `${r.heard_s} s ago`},
+    {label: "Read?", get: (r) => r.reason, sort: (r) => (r.order ? String(r.order).padStart(4, "0") : "~" + r.reason), show: reasonTag},
+  ];
+  const rows = sortable($("range-table"), cols, snap.in_range, "range", 6);
+  $("range-table").querySelector("tbody").innerHTML = rows.map((r) => "<tr>" + cols.map((c) =>
+    `<td class="${c.num ? "num" : ""}">${c.show ? c.show(r) : esc(c.get(r))}</td>`).join("") + "</tr>").join("")
+    || `<tr><td colspan="${cols.length}" class="empty">No beacon heard in the last 30 s.</td></tr>`;
+}
+
+const STATE_NUM = new Set(["id", "self_reports", "eco_sessions", "voltage_mv", "uptime_s", "rssi", "level"]);
+const STATE_LABEL = {id: "ID", type: "Type", last_readout: "Last readout", result: "Result", self_reports: "Self-reports",
+  eco_sessions: "Eco sessions", voltage_mv: "Voltage mV", battery: "Battery", status_byte: "Status byte", status: "Status",
+  uptime_s: "Uptime", last_seen: "Last seen", rssi: "RSSI", level: "Level"};
+function uptime(s) {
+  if (s === "") return "";
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
+  return `${d} d ${h} h`;
+}
+function renderStates() {
+  const cols = beacons.columns.map((name, i) => ({
+    label: STATE_LABEL[name] || name, num: STATE_NUM.has(name), get: (r) => r[i],
+    show: name === "battery" ? (r) => r[i] && r[i] !== "ok" ? `<span class="tag ${r[i] === "low" ? "warn" : "bad"}">${esc(r[i])}</span>` : esc(r[i])
+        : name === "status" ? (r) => r[i] && r[i] !== "-" ? `<span class="tag warn">${esc(r[i])}</span>` : esc(r[i])
+        : name === "result" ? (r) => r[i] && r[i] !== "finished" ? `<span class="tag bad">${esc(r[i])}</span>` : esc(r[i])
+        : name === "uptime_s" ? (r) => esc(uptime(r[i])) : null,
+  }));
+  const idx = Object.fromEntries(beacons.columns.map((c, i) => [c, i]));
+  const text = $("filter-text").value.trim().toLowerCase();
+  const rows = beacons.rows.filter((r) =>
+    ((r[idx.type] === "DSA" && $("filter-dsa").checked) || (r[idx.type] === "DSL" && $("filter-dsl").checked) ||
+     (r[idx.type] !== "DSA" && r[idx.type] !== "DSL")) &&
+    (!$("filter-battery").checked || (r[idx.battery] && r[idx.battery] !== "ok")) &&
+    (!$("filter-status").checked || (r[idx.status] && r[idx.status] !== "-")) &&
+    (!$("filter-failed").checked || r[idx.result] !== "finished") &&
+    (!text || r.join(" ").toLowerCase().includes(text)));
+  const sorted = sortable($("state-table"), cols, rows, "state", 0);
+  $("state-table").querySelector("tbody").innerHTML = sorted.map((r) => "<tr>" + cols.map((c) =>
+    `<td class="${c.num ? "num" : ""}">${c.show ? c.show(r) : esc(c.get(r))}</td>`).join("") + "</tr>").join("")
+    || `<tr><td colspan="${cols.length}" class="empty">No beacon.</td></tr>`;
+  $("state-sub").textContent = `${rows.length} of ${beacons.rows.length} beacons`;
+}
+["filter-text", "filter-dsa", "filter-dsl", "filter-battery", "filter-status", "filter-failed"].forEach((id) =>
+  $(id).addEventListener("input", renderStates));
+
+// ---- render ----------------------------------------------------------------
+function render() {
+  if (!snap) return;
+  const s = snap.settings;
+  const mode = {running: snap.collecting ? "Running · collecting" : "Running", stopping: "Stopping after current", stopped: "Stopped"}[snap.mode];
+  $("mode").textContent = mode;
+  $("mode").className = "pill " + snap.mode;
+  $("logfile").textContent = snap.log_file.split(/[\\/]/).pop();
+  $("start").disabled = snap.mode === "running";
+  $("stop-after").disabled = snap.mode !== "running";
+  $("stop-now").disabled = snap.mode === "stopped";
+  const alerts = [snap.scanner_error && `Bluetooth scan: ${snap.scanner_error}`, snap.state_error && `Beacon states: ${snap.state_error}`].filter(Boolean);
+  showAlert(alerts.join(" · "));
+
+  segButtons($("levels"), [0, 1, 2, 3, 4, 5, 6, 7], s.level, "level");
+  $("level-hint").textContent = `A beacon is read when its advertised level is ${s.level} or higher.`;
+  segButtons($("parallels"), [1, 2, 3, 4, 5], s.parallel, "parallel");
+  for (const n of ["DSA", "DSL"]) $("name-" + n).checked = s.names.includes(n);
+  document.querySelectorAll("input[name=mode]").forEach((r) => r.checked = r.value === s.mode);
+  $("ids-box").hidden = s.mode !== "ids";
+  $("chips").innerHTML = s.ids.map((id) => `<span class="chip">${id}<button aria-label="Remove ID ${id}" data-id="${id}">×</button></span>`).join("");
+  $("chips").querySelectorAll("button").forEach((b) => b.onclick = () =>
+    post("/api/settings", {ids: s.ids.filter((x) => x !== Number(b.dataset.id))}));
+  $("ids-empty").hidden = s.ids.length > 0;
+
+  $("busy").textContent = `${snap.active.length} of ${s.parallel}`;
+  $("rate").textContent = `${fmt(snap.load.contacts_per_s_now)} contacts/s in total`;
+  $("links").innerHTML = snap.active.map((k) => {
+    const pct = k.reported ? Math.min(100, 100 * k.contacts / k.reported) : 0;
+    return `<div class="link"><div class="top"><span>ID ${k.id} · ${esc(k.type)}</span><span>${fmt(k.rate)}/s</span></div>
+      <div class="meta">RSSI ${k.rssi} dBm · ${k.elapsed_s} s</div>
+      <div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>
+      <div class="meta">${fmt(k.contacts)}${k.reported !== null ? " of " + fmt(k.reported) : ""} contacts · ${k.rejected} rejected</div></div>`;
+  }).join("") || `<div class="empty">${snap.mode === "stopped" ? "Stopped." : "No beacon to read right now."}</div>`;
+
+  const L = snap.load;
+  $("kpis").innerHTML = [
+    [L.in_range, "beacons in range"], [L.to_read, "waiting to be read"], [`${L.links_busy} / ${L.links}`, "links busy"],
+    [fmt(L.contacts_per_s_now), "contacts/s now"], [fmt(L.contacts_last_10_min), "contacts in the last 10 min"],
+  ].map(([v, l]) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+  $("range-sub").textContent = `${L.in_range} in range · ${L.to_read} to read`;
+  $("finished").innerHTML = snap.finished.map(([t, text]) => `<li><time>${esc(t)}</time>${esc(text)}</li>`).join("")
+    || `<li class="empty">None yet.</li>`;
+  renderRange();
+}
+function renderAll() { render(); renderStates(); }
+
+// ---- tabs and polling --------------------------------------------------------
+function showTab(name) {
+  for (const t of ["readout", "beacons"]) {
+    $("tab-" + t).setAttribute("aria-selected", String(t === name));
+    $("view-" + t).hidden = t !== name;
+  }
+  if (name === "beacons") pollBeacons();
+}
+$("tab-readout").onclick = () => { history.replaceState(null, "", "#"); showTab("readout"); };
+$("tab-beacons").onclick = () => { history.replaceState(null, "", "#beacons"); showTab("beacons"); };
+if (location.hash === "#beacons") showTab("beacons");
+
+async function pollStatus() {
+  try { snap = await api("/api/status"); render(); }
+  catch (e) { showAlert("No connection to the station: " + e.message); }
+}
+async function pollBeacons() {
+  try { beacons = await api("/api/beacons"); renderStates(); } catch (e) { /* shown by pollStatus */ }
+}
+pollStatus();
+setInterval(pollStatus, 1000);
+setInterval(() => { if (!$("view-beacons").hidden) pollBeacons(); }, 5000);
+</script>
+</body>
+</html>
