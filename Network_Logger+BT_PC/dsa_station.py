@@ -20,6 +20,10 @@ Readout, as the Base does it (Network_Base_nrf54/src/radio.c, nus.c):
   4. after CONTROL "finished": log `Transfer complete. Disconnecting` and
      disconnect after 50 ms; with no notification for 10 s disconnect too.
 
+Unlike the Base, the station reads several beacons at the same time
+(--parallel, S23): with many beacons in range one link cannot keep up.
+They share the one log file; see run_station.
+
 The beacon chooses the PHY (1M, Release 2.0) and the laptop chooses the
 connection interval; nothing here depends on either.
 """
@@ -61,6 +65,8 @@ ACK_MAGIC = 0xAC  # DSA_NUS_ACK_MAGIC, shared/common_include.h
 ACKABLE_FLAGS = (DSA_NUS_FLAG_DATA, DSA_NUS_FLAG_SELF_REPORT, DSA_NUS_FLAG_ECO_LOG)
 DEFAULT_NAMES = ("DSA", "DSL")  # dsa_allowed_adv_names, Base radio.c
 DEFAULT_LEVEL = 3  # Base button 0
+DEFAULT_PARALLEL = 3  # readouts at the same time (S23; bench 2026-11-26: 3 links on one adapter)
+MAX_PARALLEL = 5
 DATA_LEVEL_MASK = 0x0F
 MANUFACTURER_PAYLOAD_LEN = 3
 IDLE_TIMEOUT_S = 10.0  # NUS_RX_IDLE_TIMEOUT, Base nus.c
@@ -260,10 +266,13 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
 
 
 async def scan_for_beacon(level: int, target: Optional[int], names: Iterable[str] = DEFAULT_NAMES,
-                          timeout: Optional[float] = None, scanner_factory: Optional[Callable] = None) -> Optional[Advert]:
+                          timeout: Optional[float] = None, scanner_factory: Optional[Callable] = None,
+                          accept: Optional[Callable[[Advert], bool]] = None) -> Optional[Advert]:
     """The first beacon to read out, seen after the scan started (a fresh
     scan for every readout, so an advertisement from before the last
-    readout is never used again). None after `timeout` seconds."""
+    readout is never used again). `accept` is asked when the advertisement
+    arrives (the station: not being read right now). None after `timeout`
+    seconds."""
     if scanner_factory is None:
         from bleak import BleakScanner
 
@@ -273,7 +282,7 @@ async def scan_for_beacon(level: int, target: Optional[int], names: Iterable[str
 
     def callback(device, adv) -> None:
         advert = parse_advert(adv.local_name, adv.manufacturer_data, adv.rssi, device, names)
-        if advert is not None and should_read(advert, level, target):
+        if advert is not None and should_read(advert, level, target) and (accept is None or accept(advert)):
             found.put_nowait(advert)
 
     async with scanner_factory(callback):
@@ -287,25 +296,67 @@ async def run_station(output: LogOutput, level: int = DEFAULT_LEVEL, target: Opt
                       names: Iterable[str] = DEFAULT_NAMES, readouts: Optional[int] = None,
                       scan_timeout: Optional[float] = None, link_factory: Callable = BleakLink,
                       scanner_factory: Optional[Callable] = None,
-                      report: Callable[[str], None] = print) -> list[ReadoutResult]:
-    """Read out beacons until `readouts` readouts have finished (None: until
-    stopped), or no beacon to read was seen for `scan_timeout` seconds."""
+                      report: Callable[[str], None] = print, parallel: int = 1) -> list[ReadoutResult]:
+    """Read out beacons, up to `parallel` at the same time (S23), until
+    `readouts` readouts have finished (None: until stopped), or no beacon to
+    read was seen for `scan_timeout` seconds while none was being read.
+
+    The scan runs only while a link is free and picks one beacon at a time.
+    A beacon is never read on two links at once, and only an advertisement
+    received after its last readout ended starts the next one (its data
+    level is then current). All links write into the one log: each batch is
+    written and synced in one step of the event loop, so lines of different
+    beacons interleave only between batches, every line carries its ID, and
+    every ack follows the sync of its own batch."""
+    if parallel < 1:
+        raise ValueError("parallel must be at least 1")
     results: list[ReadoutResult] = []
-    while readouts is None or sum(r.finished for r in results) < readouts:
-        advert = await scan_for_beacon(level, target, names, scan_timeout, scanner_factory)
-        if advert is None:
-            report("No beacon to read out.")
-            break
-        report(f"Reading ID {advert.beacon_id} (level {advert.level}, RSSI {advert.rssi} dBm)")
+    active: dict[int, asyncio.Task] = {}
+    ended = 0  # readouts that ended, in any way
+
+    def finished() -> int:
+        return sum(r.finished for r in results)
+
+    async def readout(advert: Advert) -> None:
+        nonlocal ended
         try:
             async with link_factory(advert.device) as link:
                 result = await read_beacon(link, advert, output)
         except Exception as exc:  # noqa: BLE001 - bleak/OS errors; the beacon keeps its data
             report(f"ID {advert.beacon_id}: connection failed ({exc!r:.120})")
-            await asyncio.sleep(RETRY_DELAY_S)
-            continue
+            await asyncio.sleep(RETRY_DELAY_S)  # holds the link: no instant retry
+            return
+        finally:
+            active.pop(advert.beacon_id, None)
+            ended += 1
         results.append(result)
         report(result.summary())
+
+    try:
+        while readouts is None or finished() + len(active) < readouts:
+            if len(active) >= parallel:
+                await asyncio.wait(set(active.values()), return_when=asyncio.FIRST_COMPLETED)
+                continue
+            busy_before, ended_before = bool(active), ended
+            advert = await scan_for_beacon(level, target, names, scan_timeout, scanner_factory,
+                                           accept=lambda a: a.beacon_id not in active)
+            if advert is None:
+                if active or busy_before or ended != ended_before:
+                    continue  # a beacon was being read during the scan: not idle yet
+                report("No beacon to read out.")
+                break
+            busy = f", {len(active) + 1} of {parallel} links" if parallel > 1 else ""
+            report(f"Reading ID {advert.beacon_id} (level {advert.level}, RSSI {advert.rssi} dBm{busy})")
+            active[advert.beacon_id] = asyncio.create_task(readout(advert))
+        if active:
+            await asyncio.gather(*active.values())
+    finally:
+        # Stopped (Ctrl+C, an error): end the readouts still running. A
+        # batch is acked only after its sync, so the beacons keep the rest.
+        for task in list(active.values()):
+            task.cancel()
+        if active:
+            await asyncio.gather(*active.values(), return_exceptions=True)
     return results
 
 
@@ -318,6 +369,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="Read only the beacon with this ID. Default: any")
     parser.add_argument("--name", action="append", default=None,
                         help=f"Accepted advertising name; can be repeated. Default: {', '.join(DEFAULT_NAMES)}")
+    parser.add_argument("--parallel", type=int, default=DEFAULT_PARALLEL, choices=range(1, MAX_PARALLEL + 1),
+                        metavar=f"1-{MAX_PARALLEL}",
+                        help=f"Beacons read out at the same time. Default: {DEFAULT_PARALLEL}")
     parser.add_argument("--readouts", type=int, default=None,
                         help="Stop after this many finished readouts. Default: run until Ctrl+C")
     parser.add_argument("--output-dir", type=Path, default=Path.cwd(),
@@ -331,7 +385,8 @@ def main(argv: list[str]) -> int:
     output.open()
     print(f"Logging to {output.path}")
     try:
-        asyncio.run(run_station(output, args.level, args.target, args.name or DEFAULT_NAMES, args.readouts))
+        asyncio.run(run_station(output, args.level, args.target, args.name or DEFAULT_NAMES, args.readouts,
+                                parallel=args.parallel))
     except KeyboardInterrupt:
         # Every acknowledged batch is already on the disk; the rest stays on
         # the beacon and comes with its next readout.

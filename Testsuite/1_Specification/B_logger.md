@@ -159,8 +159,8 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 
 | | |
 |---|---|
-| What is tested | `Network_Logger+BT_PC/dsa_station.py`: advertisement filter, one readout over a link, the station loop. |
-| Input signal | `FakeLink`: plays the beacon's side of a readout (on `"st"` it sends TIME_CONTACTS_VOLTAGE, then each batch after the ack of the previous one, then `finished`; optionally drops the link, fails the ack write or stays silent). `FakeScanner`: replays advertisements to the scan callback. Advertisements as bleak delivers them (manufacturer data: first two bytes as company ID). |
+| What is tested | `Network_Logger+BT_PC/dsa_station.py`: advertisement filter, one readout over a link, the station loop, parallel readouts (S23). |
+| Input signal | `FakeLink`: plays the beacon's side of a readout (on `"st"` it sends TIME_CONTACTS_VOLTAGE, then each batch after the ack of the previous one, then `finished`; optionally drops the link, fails the ack write or stays silent). `FakeScanner`: replays advertisements to the scan callback. Parallel readouts: `SlowLink` (a `FakeLink` that answers each ack after a delay, so links overlap, and records which links are open and whether the beacon's last write was synced when its ack was written), `ManyScanner` (every scan sees all given beacons at level 5), 20 batches of 48 contacts per beacon. Advertisements as bleak delivers them (manufacturer data: first two bytes as company ID). |
 | Implementation | `2_Implementation/tests/logger/test_b7_station.py` |
 | Automated | ✅ every commit (no Bluetooth adapter needed) |
 
@@ -183,4 +183,12 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_scan_returns_first_matching_beacon` | Level 1, a `DSZ` with level 9, level 4 (threshold 3) | The level-4 beacon. |
 | `test_b7_scan_times_out` | Only a level-1 beacon | None after the timeout. |
 | `test_b7_station_reads_beacons_in_turn_and_retries_failed_connects` | Three scans (ID 1, 1, 2); the first connect fails with the Windows abort error | Readouts of ID 1 and 2, both finished; the failure reported; a fresh scan for each readout. |
+| `test_b7_parallel_readouts_overlap_and_lose_nothing` | Beacons 1, 2, 3, `parallel=3` | Three links open at once; per ID every contact in the log, once, in order. |
+| `test_b7_parallel_every_ack_follows_the_sync_of_its_own_batch` | as above | 60 acks, each after the sync of that beacon's batch. |
+| `test_b7_parallel_never_reads_a_beacon_twice_at_once` | Beacon 1 only, seen in every scan; `parallel=4`, 3 readouts | Never on two links; read again only after the previous readout ended (also when that readout ends during a scan). |
+| `test_b7_parallel_limit_is_kept` | 5 beacons, `parallel=2` | At most 2 links open. |
+| `test_b7_parallel_does_not_start_more_than_the_readouts_asked_for` | 4 beacons, `parallel=4`, 2 readouts | 2 links started. |
+| `test_b7_parallel_stop_keeps_unacked_batches_on_the_beacons` | 3 beacons with 200 batches, the station cancelled after 0.3 s (Ctrl+C) | All links closed; no ack before its sync; no `Transfer complete`. |
+| `test_b7_parallel_shared_log_file_has_every_line` | 3 beacons at once into the real `LogOutput` | Every line in the B4 format; per ID 480 contacts, `Status` first, `Transfer complete` last. |
+| `test_b7_parallel_must_be_positive` | `parallel=0` | `ValueError`. |
 | `test_b7_log_file_format_and_sync` | A readout into the real `LogOutput` | 10 lines in the B4 format with ID 7. |

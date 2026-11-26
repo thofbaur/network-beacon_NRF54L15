@@ -12,6 +12,10 @@ fixes B8).
   (`dsa_YYYYmmdd_HHMM.log`, `<date time>,ID: <id>,<line>`). The station
   imports the decoder and the log writer from `../Network_Logger`, so keep
   both folders next to each other.
+- Up to `--parallel` beacons (default 3) are read out at the same time
+  (Release 2.0, S23): with many beacons in range one link cannot keep up.
+  They write into the same log file; every line carries its beacon ID, and
+  a beacon is never read on two links at once.
 
 ## Setup
 
@@ -27,6 +31,7 @@ pip install -r requirements.txt
 python dsa_station.py                 # read every beacon at data level 3 or higher
 python dsa_station.py --level 1       # level 1 or higher (as Base button 3)
 python dsa_station.py --target 48     # only beacon 48
+python dsa_station.py --parallel 1    # one beacon at a time (as the Base)
 python dsa_station.py --output-dir D:\logs
 ```
 

@@ -305,6 +305,204 @@ def test_b7_station_reads_beacons_in_turn_and_retries_failed_connects(st, monkey
     assert sum(line == "Transfer complete. Disconnecting" for _i, line in out.lines) == 2
 
 
+# --- parallel readouts (S23) -----------------------------------------------
+
+class SlowLink(FakeLink):
+    """A FakeLink that answers each ack only after `delay` seconds (the
+    connection interval), so several links overlap. It records into a
+    shared `lab` which links are open at the same time and which ack
+    followed which sync."""
+
+    def __init__(self, lab, beacon_id, script, delay=0.002, **kw):
+        super().__init__(lab.events, script, **kw)
+        self.lab = lab
+        self.beacon_id = beacon_id
+        self.delay = delay
+
+    async def __aenter__(self):
+        self.lab.open.append(self.beacon_id)
+        self.lab.max_open = max(self.lab.max_open, len(self.lab.open))
+        self.lab.max_same = max(self.lab.max_same, self.lab.open.count(self.beacon_id))
+        return self
+
+    async def __aexit__(self, *exc):
+        self.lab.open.remove(self.beacon_id)
+
+    async def write_gatt_char(self, uuid, data, response):
+        if bytes(data) != b"st":
+            synced = getattr(self.lab.output, "synced", lambda _b: None)
+            self.lab.acks.append((str(self.beacon_id), bytes(data)[1], synced(str(self.beacon_id))))
+        await asyncio.sleep(self.delay)
+        await super().write_gatt_char(uuid, data, response)
+
+
+class SyncedOutput(FakeOutput):
+    """FakeOutput that knows, per beacon, whether its last write is synced."""
+
+    def __init__(self, events):
+        super().__init__(events)
+        self.last_write: dict[str, tuple[int, bool]] = {}
+
+    def write_message(self, message):
+        super().write_message(message)
+        self.last_write[message.beacon_id] = (message.flag_value, False)
+
+    def sync(self):
+        super().sync()
+        self.last_write = {b: (f, True) for b, (f, _s) in self.last_write.items()}
+
+    def synced(self, beacon):
+        return self.last_write.get(beacon)
+
+
+class ParallelLab:
+    def __init__(self):
+        self.events = Events()
+        self.output = SyncedOutput(self.events)
+        self.open: list[int] = []
+        self.max_open = 0
+        self.max_same = 0
+        self.acks: list = []
+        self.links: dict[int, list] = {}
+
+
+class ManyScanner:
+    """Every scan sees all `ids` at once (level 5), in this order."""
+
+    ids: list[int] = []
+
+    def __init__(self, callback):
+        self.callback = callback
+
+    async def __aenter__(self):
+        for beacon_id in ManyScanner.ids:
+            self.callback(beacon_id, SimpleNamespace(local_name="DSA", manufacturer_data=mfg(beacon_id, 0, 5),
+                                                     rssi=-60))
+        return self
+
+    async def __aexit__(self, *exc):
+        pass
+
+
+def big_transfer(beacon_id, batches=20, per_batch=48):
+    data = [frames.data([(beacon_id, b * per_batch + i, 50) for i in range(per_batch)]) for b in range(batches)]
+    return [frames.time_contacts_voltage(1234, batches * per_batch, 3000), *data, frames.finished()]
+
+
+def run_parallel(st, lab, ids, parallel, readouts, **kw):
+    ManyScanner.ids = list(ids)
+
+    def factory(device):
+        link = SlowLink(lab, device, big_transfer(device), **kw)
+        lab.links.setdefault(device, []).append(link)
+        return link
+
+    return asyncio.run(st.run_station(lab.output, level=3, readouts=readouts, scan_timeout=0.3,
+                                      link_factory=factory, scanner_factory=ManyScanner,
+                                      report=lambda _m: None, parallel=parallel))
+
+
+def test_b7_parallel_readouts_overlap_and_lose_nothing(st):
+    """Three beacons on three links at the same time: every contact of each
+    is in the log, in its order, under its own ID."""
+    lab = ParallelLab()
+    results = run_parallel(st, lab, [1, 2, 3], parallel=3, readouts=3)
+    assert sorted(r.beacon_id for r in results) == [1, 2, 3] and all(r.finished for r in results)
+    assert lab.max_open == 3, f"the links did not overlap (at most {lab.max_open} open)"
+    for beacon_id in (1, 2, 3):
+        timers = [int(line.split("Timer: ")[1].split(",")[0]) for b, line in lab.output.lines
+                  if b == str(beacon_id) and line.startswith("ID2:")]
+        assert timers == list(range(20 * 48)), f"beacon {beacon_id}: contacts lost, doubled or reordered"
+    ids = {b for b, _line in lab.output.lines}
+    assert ids == {"1", "2", "3"}
+
+
+def test_b7_parallel_every_ack_follows_the_sync_of_its_own_batch(st):
+    lab = ParallelLab()
+    run_parallel(st, lab, [1, 2, 3], parallel=3, readouts=3)
+    assert len(lab.acks) == 3 * 20
+    for beacon, flag, last in lab.acks:
+        assert last == (flag, True), f"beacon {beacon}: ack of flag {flag} while its last write was {last}"
+
+
+def test_b7_parallel_never_reads_a_beacon_twice_at_once(st):
+    """The scan keeps seeing beacon 1 while it is read; with four links free
+    it must still be on one link only."""
+    lab = ParallelLab()
+    results = run_parallel(st, lab, [1], parallel=4, readouts=3)
+    assert lab.max_same == 1 and lab.max_open == 1
+    assert [r.beacon_id for r in results] == [1, 1, 1], "read again only after the previous readout ended"
+
+
+def test_b7_parallel_limit_is_kept(st):
+    lab = ParallelLab()
+    run_parallel(st, lab, [1, 2, 3, 4, 5], parallel=2, readouts=5)
+    assert lab.max_open == 2
+
+
+def test_b7_parallel_does_not_start_more_than_the_readouts_asked_for(st):
+    lab = ParallelLab()
+    results = run_parallel(st, lab, [1, 2, 3, 4], parallel=4, readouts=2)
+    assert len(results) == 2 and sum(len(v) for v in lab.links.values()) == 2
+
+
+def test_b7_parallel_stop_keeps_unacked_batches_on_the_beacons(st):
+    """Stopped in the middle (Ctrl+C cancels the station): the links end,
+    and no batch was acked before it was synced."""
+    lab = ParallelLab()
+    ManyScanner.ids = [1, 2, 3]
+
+    def factory(device):
+        return SlowLink(lab, device, big_transfer(device, batches=200), delay=0.01)
+
+    async def stop_after(t):
+        task = asyncio.create_task(st.run_station(lab.output, level=3, scan_timeout=0.3, link_factory=factory,
+                                                  scanner_factory=ManyScanner, report=lambda _m: None,
+                                                  parallel=3))
+        await asyncio.sleep(t)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(stop_after(0.3))
+    assert lab.open == [], "a link stayed open after the stop"
+    assert lab.acks and all(last == (flag, True) for _b, flag, last in lab.acks)
+    assert not any(line.startswith("Transfer complete") for _b, line in lab.output.lines)
+
+
+def test_b7_parallel_shared_log_file_has_every_line(st, tmp_path):
+    """With the real LogOutput: three readouts at once, every line in the
+    file in the B4 format, the count per ID as sent."""
+    import dsa_logger
+
+    lab = ParallelLab()
+    out = dsa_logger.LogOutput(tmp_path)
+    out.open()
+    lab.output = out
+    ManyScanner.ids = [7, 8, 9]
+
+    def factory(device):
+        return SlowLink(lab, device, big_transfer(device, batches=10))
+
+    try:
+        asyncio.run(st.run_station(out, level=3, readouts=3, scan_timeout=0.3, link_factory=factory,
+                                   scanner_factory=ManyScanner, report=lambda _m: None, parallel=3))
+    finally:
+        out.close()
+    lines = out.path.read_text(encoding="utf-8").splitlines()
+    assert all(LINE_RE.match(line) for line in lines)
+    for beacon_id in ("7", "8", "9"):
+        own = [LINE_RE.match(line).group(2) for line in lines if LINE_RE.match(line).group(1) == beacon_id]
+        assert sum(x.startswith("ID2:") for x in own) == 10 * 48
+        assert own[0] == "Status: 0" and own[-1] == "Transfer complete. Disconnecting"
+    assert lab.max_open == 3
+
+
+def test_b7_parallel_must_be_positive(st):
+    with pytest.raises(ValueError):
+        asyncio.run(st.run_station(FakeOutput(Events()), parallel=0))
+
+
 def test_b7_log_file_format_and_sync(st, tmp_path):
     """With the real LogOutput: the line format of B4, and sync() works."""
     import dsa_logger
