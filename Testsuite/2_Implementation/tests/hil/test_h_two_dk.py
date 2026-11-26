@@ -104,7 +104,14 @@ def test_h2_manual_eco_mode_round_trip(hil_beacon, commander):
 
 @pytest.fixture
 def partner_beacon(hil_beacon):
-    hil_beacon.ensure_b(firmware.beacon_partner())
+    """DK B runs the partner beacon. If DK B ran something else (e.g. the
+    Base of H12, which connects to DK A during its fill), DK A is reset
+    again once DK B has been reprogrammed."""
+    image = firmware.beacon_partner()
+    reprogrammed = hil_beacon.current.get(hil_beacon.boards.dk_b.jlink_serial) != image.name
+    hil_beacon.ensure_b(image)
+    if reprogrammed:
+        hil_beacon.reset_a()
     return hil_beacon.boards.dk_b.beacon_id
 
 
@@ -253,12 +260,13 @@ def test_h7_scan_new_tags_workflow(lab, tmp_path):
 def test_h8_contacts_during_readouts(hil_beacon, partner_beacon):
     """Contacts keep arriving while the store is exported and flushed."""
     seen: dict[int, int] = {}
+    neighbours = {partner_beacon, *hil_beacon.boards.tag_ids}  # real contacts: DK B and tags on the bench
     for _ in range(20):
         result = ble.readout(hil_beacon.advert_a())
         for c in result.contacts:
-            if synthetic.contact_is_synthetic(c) and c[0] != partner_beacon:
+            if synthetic.contact_is_synthetic(c) and c[0] not in neighbours:
                 seen[c[1]] = seen.get(c[1], 0) + 1
-            elif c[0] != partner_beacon:
+            elif c[0] not in neighbours:
                 pytest.fail(f"corrupted record {c}")
         assert not result.undecodable
         time.sleep(5)
