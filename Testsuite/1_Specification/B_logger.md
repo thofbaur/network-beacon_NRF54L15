@@ -111,6 +111,7 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b4_file_name_pattern` | `LogOutput(tmp_path)` | `dsa_<8 digits>_<4 digits>.log` in `tmp_path`. |
 | `test_b4_line_format` | Reference frames | 5 lines matching the format, ID `48`, LF only. |
 | `test_b4_appends_to_existing_file` | Reference frames written twice to the same file | 10 lines. |
+| `test_b4_missing_output_folder_is_created` | Output folder `new/day` that does not exist yet | Folder created, 5 lines written (no `FileNotFoundError` at start). |
 | `test_b4_lines_are_flushed_per_message` | Reference frames, file not closed | 5 lines readable on disk. |
 | `test_b4_write_without_open_raises` | `write_message()` before `open()` | `RuntimeError`. |
 | `test_b4_timestamp_is_wall_clock` | Clock fixed at 2026-08-15 22:00:01 | File `dsa_20260815_2200.log`, lines start `2026-08-15 22:00:01,ID: 48,`. |
@@ -161,13 +162,14 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 |---|---|
 | What is tested | `Network_Logger+BT_PC/dsa_station.py`: advertisement filter, one readout over a link, the station loop, parallel readouts (S23); `Last_Beacon_State.log`, the GUI's `StationController` and its HTTP API (`station_gui.py`, Q15). |
 | Input signal | `FakeLink`: plays the beacon's side of a readout (on `"st"` it sends TIME_CONTACTS_VOLTAGE, then each batch after the ack of the previous one, then `finished`; optionally drops the link, fails the ack write or stays silent). `FakeScanner`: replays advertisements to the scan callback. Parallel readouts: `SlowLink` (a `FakeLink` that answers each ack after a delay, so links overlap, and records which links are open and whether the beacon's last write was synced when its ack was written), `ManyScanner` (every scan sees all given beacons at level 5), 20 batches of 48 contacts per beacon. Advertisements as bleak delivers them (manufacturer data: first two bytes as company ID). |
-| Implementation | `2_Implementation/tests/logger/test_b7_station.py`, `test_b7_station_gui.py` (Q15: a scanner that stays open and delivers advertisements on demand, links answering each ack after a delay, a fake clock for the state file) |
+| Implementation | `2_Implementation/tests/logger/test_b7_station.py`, `test_b7_command.py` (Control part, Q10: a fake publisher records what is on the air, a fake fleet of recorded beacons, a fake clock for the rotation), `test_b7_station_gui.py` (Q15: a scanner that stays open and delivers advertisements on demand, links answering each ack after a delay, a fake clock for the state file) |
 | Automated | ✅ every commit (no Bluetooth adapter needed) |
 
 | Case | Input | Expected result |
 |---|---|---|
-| `test_b7_parse_advert_reads_id_and_status` | `DSA`, manufacturer data `30 20 15` | ID 48, radio 0x20, network 0x15, level 5. |
-| `test_b7_parse_advert_rejects_others[...]` | Name `DSZ` or none; manufacturer data missing, 2 or 4 bytes | Not a beacon. |
+| `test_b7_parse_advert_reads_id_and_status` | `DSA`, manufacturer data `30 20 15` | ID 48, radio 0x20, network 0x15, level 5; no parameter-set version (firmware 1.x). |
+| `test_b7_parse_advert_reads_the_parameter_set_version` | `DSA`, manufacturer data `30 20 15 07` | ID 48, level 5, version 7. |
+| `test_b7_parse_advert_rejects_others[...]` | Name `DSZ` or none; manufacturer data missing or 2 bytes | Not a beacon. |
 | `test_b7_dsl_is_accepted` | `DSL` | Accepted (as the Base's name list). |
 | `test_b7_should_read[...]` | Network status 0x03/0x02/0x87/0x70 against level 3 or 1; target ID 48 or 49 | Read only at level ≥ threshold (low nibble only) and matching target. |
 | `test_b7_full_readout_log_lines` | TCV, DATA (3), SELF_REPORT (2), ECO_LOG (1), `finished` | `Status: 32`, TCV lines, 3 contacts, 2 self-reports, 1 eco session, `Transfer complete. Disconnecting`, all with the advertised ID; the station disconnects. |
@@ -192,12 +194,15 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_parallel_shared_log_file_has_every_line` | 3 beacons at once into the real `LogOutput` | Every line in the B4 format; per ID 480 contacts, `Status` first, `Transfer complete` last. |
 | `test_b7_parallel_must_be_positive` | `parallel=0` | `ValueError`. |
 | `test_b7_state_decodes_battery_and_status` | Network status 0x05–0x35, 0x85; radio status 0x00, 0x24, 0x7F | Battery ok / low / very low / critical (eco bit ignored); status names of bits 0–6, `-` for none. |
-| `test_b7_state_readout_is_written_at_once_with_all_columns` | One finished readout (uptime, voltage, 2 self-reports, 1 eco session) | `Last_Beacon_State.log` written at once: two comment lines, the 14-column header, the row with every value; no temporary file left. |
+| `test_b7_state_readout_is_written_at_once_with_all_columns` | One finished readout (uptime, voltage, 2 self-reports, 1 eco session) | `Last_Beacon_State.log` written at once: two comment lines, the 16-column header (with `param_version` and `deactivated`), the row with every value (version 4); no temporary file left. |
 | `test_b7_state_advertisements_alone_are_written_at_most_every_5_min` | Advertisements at 0, 299, 300, 310 s | File written at 300 s, not before; `flush()` writes what is pending. |
 | `test_b7_state_connection_failure_keeps_the_last_readout` | Readout, then a failed connection | Result `connection failed`, last readout unchanged; never read: empty (sorts first). |
 | `test_b7_state_is_read_at_start` | File with a comment, an older column order, a broken line, a non-numeric ID | One beacon loaded by header names, 2 lines skipped; written and read again unchanged. |
+| `test_b7_state_file_without_the_deactivated_column_loads_as_all_active` | File of the station before the `deactivated` column | Loaded with every beacon active and the other values; written back with the column. |
+| `test_b7_state_deactivated_mark` | Mark an unknown ID; mark beacon 5 twice; advertisement, readout and failed connection after it; reload; clear; reload | `KeyError`; first call changes and writes at once, second does not; the mark (time of the first call) kept by records and across a restart; cleared and written. |
 | `test_b7_state_write_failure_does_not_stop_the_readout` | Folder path is a file | Error reported, no exception, the row kept in memory. |
 | `test_b7_station_cli_loop_writes_the_state_file` | `run_station` with a state store, a level-5 and a level-1 beacon | The readout in the file (finished, voltage, battery); the unread beacon after `flush()`. |
+| `test_b7_controller_reads_a_deactivated_beacon` | Beacon 1 deactivated through the controller, then started and heard; bad bodies (ID as text, flag as number, missing or extra key) | Event `ID 1: deactivated …`; bad bodies `ValueError`; beacon 1 read out (`finished`), the mark stays. |
 | `test_b7_controller_settings_are_checked` | Settings with bad level, parallel, mode, name, ID, key, type | `ValueError`; IDs sorted and unique. |
 | `test_b7_controller_reads_nothing_until_started` | A beacon in range, station stopped | No readout, shown as `to read`; read after Start. |
 | `test_b7_controller_collects_before_the_first_pick` | Mode oldest; a read beacon, 20 ms later one never read | The never-read beacon is read first (collection window after Start). |
@@ -211,8 +216,25 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_controller_stop_now_ends_the_links_without_losing_acked_batches` | 3 long readouts, stop now | All links closed, no ack before its sync, result `stopped` in the state file, no `Transfer complete`. |
 | `test_b7_controller_retries_a_failed_connection_later` | The first connect fails | Failure noted, the beacon read after the retry delay. |
 | `test_b7_controller_snapshot_shows_progress_and_load` | A long readout running | Snapshot (JSON) with contacts, reported, rate; load with 2 in range, 1 link busy. |
-| `test_b7_http_api` | Real server on a free port: GET `/`, `/api/status`, `/api/beacons`; POST settings (good, bad), start, stop now; unknown path | Page, status, beacon table; settings applied or 400; start and stop work; 404. |
-| `test_b7_http_refuses_foreign_requests[...]` | POST without `X-DSA-Station`; foreign `Host` (POST and GET); PUT | 403, 403, 403, 405; the station stays stopped. |
+| `test_b7_http_api` | Real server on a free port: GET `/`, `/api/status`, `/api/beacons`; POST settings (good, bad), start, stop now; `/api/beacons/deactivate` (deactivate, activate, flag not a bool, unknown ID); unknown path | Page, status, beacon table; settings applied or 400; start and stop work; mark set and cleared in the answer and the store, 400, 404; 404. |
+| `test_b7_http_refuses_foreign_requests[...]` | POST without `X-DSA-Station` (start, deactivate); foreign `Host` (POST and GET); PUT | 403, 403, 403, 403, 405; the station stays stopped. |
 | `test_b7_http_listens_on_localhost_only` | Server started | Bound to 127.0.0.1 only. |
-| `test_b7_page_uses_only_the_api_routes` | `station_gui.html` | Uses the five routes and the header; loads nothing from outside. |
+| `test_b7_page_uses_only_the_api_routes` | `station_gui.html` | Uses the six routes and the header; loads nothing from outside. |
+| `test_b7_command_normalize_drops_defaults_and_checks_values` | Values equal to the default; 90 ms advertising interval; out of range, unknown, text, scan window above the interval, zero timeout | Defaults dropped; the interval kept (its default is 90-120 ms); `ValueError` for the rest. |
+| `test_b7_command_first_send_gives_version_1_per_changed_type` | DSA with RSSI 70, DSL all defaults | DSA version 1, DSL none; sending; DSA's set on the air, byte for byte `encode()`. |
+| `test_b7_command_unchanged_set_keeps_its_version` | Send, stop, send the same set (defaults included), send a changed one | Nothing on the air after Stop; version 1 kept, one log line; then version 2. |
+| `test_b7_command_version_counts_past_versions_advertised_by_beacons` | A DSA beacon advertises 7, a DSL beacon 40 | Next DSA version 8. |
+| `test_b7_command_limit_of_six_parameters_per_type` | 7 parameters different from the defaults, then 6 | Refused, nothing logged or sent; then version 1. |
+| `test_b7_command_parameter_without_effect_on_the_type_is_refused` | Motion detection on for DSL; at its default | Refused; accepted. |
+| `test_b7_command_version_255_is_the_last` | A beacon advertises 255 | Refused. |
+| `test_b7_command_without_key_sends_nothing` | No fleet key | Refused, nothing shown; key state in the snapshot. |
+| `test_b7_command_log_keeps_history_and_active_sets_but_not_sending` | Two sends and a stop; a new controller on the same folder | `set`/`send`/`stop` lines; active versions and history loaded, the changes per version; not sending after the restart. |
+| `test_b7_command_sends_only_while_a_beacon_is_behind` | Beacons on v0 and unknown; both on v1; a third heard on v0 | On the air; idle while still sending; on the air again. |
+| `test_b7_command_deactivated_beacon_does_not_count` | One beacon current, one deactivated on v0 | Nothing on the air; counts 1 of 1. |
+| `test_b7_command_rotates_only_between_types_that_need_their_set` | DSA and DSL behind; ticks every `ROTATE_S`, one tick before it; DSL done | Alternates A/L; no switch before `ROTATE_S`; then DSA alone. |
+| `test_b7_command_stop_ends_advertising` | Send, stop, tick | Nothing on the air, not sending. |
+| `test_b7_command_beacon_views_come_from_the_state_file` | Readout with version 3; DSL advert without version, deactivated | Type, version and the mark as the controller sees them. |
+| `test_b7_command_make_command_without_key_file` | Missing key file | No key, error text. |
+| `test_b7_command_http_routes` | Real server: GET `/api/control`; POST send without header, with 7 parameters, with a wrong body, valid; POST stop | Fingerprint `be45cb26`, beacons, table; 403; 400 (at most 6); 400; version 1, beacon 5 behind, on the air; stopped, nothing on the air. |
+| `test_b7_command_page_uses_the_control_routes` | `station_gui.html` | Uses `/api/control`, `/api/control/send`, `/api/control/stop`. |
 | `test_b7_log_file_format_and_sync` | A readout into the real `LogOutput` | 10 lines in the B4 format with ID 7. |

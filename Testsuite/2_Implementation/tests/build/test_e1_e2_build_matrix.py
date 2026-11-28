@@ -9,7 +9,6 @@ from __future__ import annotations
 import pytest
 
 import firmware
-from repo import CONTROL, PREREQ, kconfig_has_symbol
 
 pytestmark = pytest.mark.build
 
@@ -23,7 +22,6 @@ E1 = [
 E2 = [
     firmware.base_release(),
     firmware.base_hil(254),
-    firmware.control_release(),
     firmware.scan_new_tags(),
 ]
 
@@ -46,8 +44,3 @@ def test_e1_beacon_builds(image):
 def test_e2_other_apps_build(image):
     assert firmware.build(image).exists()
 
-
-def test_e2_control_commander_builds():
-    if not kconfig_has_symbol(CONTROL / "Kconfig", "DSA_CONTROL_UART_COMMANDS"):
-        pytest.skip(f"{PREREQ}: CONFIG_DSA_CONTROL_UART_COMMANDS in Network_Control_nrf54")
-    assert firmware.build(firmware.control_commander()).exists()

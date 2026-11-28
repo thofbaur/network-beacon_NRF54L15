@@ -47,22 +47,33 @@ never passes it through `message_parser.c`.
 
 ---
 
-### D3 – Control tool encodes commands the way the beacon decodes them
+### D3 – Control tool encodes commands the way the beacon decodes them (retired)
+
+Retired 2026-11-28 with the Control DK and the `DSZ` command (Release 2.0,
+Q10): the beacon takes only signed parameter sets from the laptop station.
+The beacon side of the new format is tested in C9 and C12; the station's
+encoder against the beacon in D4.
+
+---
+
+### D4 – The laptop station encodes parameter sets the way the beacon decodes them (Release 2.0, Q10)
 
 | | |
 |---|---|
-| What is tested | `Network_Control_nrf54/src/main.c` statically; the beacon side of the same byte layout is exercised in C9. |
-| Inputs | `Network_Control_nrf54/src/main.c` (`HI`/`LO` macros, `CMD_TARGET`, `DEVICE_NAME`, active entries of `mfg_data[]`), `Network_Beacon_nrf54/src/radio.c`, `shared/common_include.h`, `radio_ids.c`, `Network_Control_nrf54/Kconfig` |
+| What is tested | `Network_Logger+BT_PC/dsa_command.py` (encoder, parameter table) against the beacon sources. |
+| Inputs | `shared/common_include.h` (`PARAM_SET_*`, `P_*`), `Network_Beacon_nrf54/Kconfig`, `dsa.conf`, `dsa_runtime.conf`, `src/radio.c`, `src/param_set.c`, `test_c12_param_set.c` (shared vector) |
 | Requirements | Python, pytest |
 | Automated | ✅ every commit |
-| Implementation | `2_Implementation/tests/contract/test_d3_command_encoding.py` |
+| Implementation | `2_Implementation/tests/contract/test_d4_param_set.py` |
 
 | Case | Input | Expected result |
 |---|---|---|
-| `test_d3_value_byte_order_is_big_endian` | `HI(v)`, `LO(v)` definitions; `sys_get_be16(&data[offset + 1])` in radio.c | HI = high byte, LO = low byte, beacon reads big-endian. |
-| `test_d3_triples_are_parameter_hi_lo` | Active `P_x, HI(a), LO(b)` entries | a == b for every triple. |
-| `test_d3_device_name_triggers_command_handling` | `DEVICE_NAME`; beacon `target_devices[]` | `"DSZ"` → `ACTION_DSZ`. |
-| `test_d3_target_is_known_device_or_broadcast` | `CMD_TARGET` (today 0x86 = 134); IDs of `radio_ids.c` | 0xFF or a known ID. |
-| `test_d3_parameters_exist_in_protocol_header` | All `P_*` names in Control (comments removed) | All defined in `common_include.h`. |
-| `test_d3_active_command_values_are_accepted_by_beacon` | Active entries (today `P_SET_RAD_ACTIVE=1`, `P_MOTION_ACTIVE=0`) | Booleans 0/1, periods ≠ 0, RSSI ≤ 255, intervals inside BLE ranges. |
-| `test_d3_commander_uart_option_exists` | `Network_Control_nrf54/Kconfig` | `DSA_CONTROL_UART_COMMANDS` defined and used. Skipped with `PREREQUISITE MISSING`. |
+| `test_d4_layout_constants_match_the_beacon` | `encode()` of an empty set | Company ID, marker, version and type at the beacon's positions; minimum length. |
+| `test_d4_set_with_six_parameters_fills_one_advertisement` | 6 and 7 parameters | 29 bytes (31 with the AD header); 7 refused. |
+| `test_d4_python_vector_is_the_one_the_beacon_accepts_in_c12` | v5, type A, `P_RSSI_NETWORK = 70` | MAC = Python `hmac`; the same bytes as `python_set_dsa_v5` in C12. |
+| `test_d4_fingerprint_matches_the_beacon` | Test key | `be45cb26`, as in C12. |
+| `test_d4_triples_are_big_endian_in_code_order` | Two parameters out of order | Sorted by code, values big endian; the beacon reads `sys_get_be16`. |
+| `test_d4_every_settable_parameter_is_in_the_table` | `P_*` in `common_include.h` without bases and resets | Same set of names, codes and groups. |
+| `test_d4_defaults_are_the_firmware_defaults` | Kconfig defaults + `dsa.conf` + `dsa_runtime.conf` | Every default and the advertising-interval ranges match. |
+| `test_d4_ranges_are_the_ones_the_beacon_accepts` | `adv_ms_to_units`, `scan_ms_to_units`, booleans, non-zero periods, RSSI | Minimum and maximum are the beacon's limits. |
+| `test_d4_type_letters_are_the_last_letter_of_the_name` | `TYPE_LETTER`; `param_set.c` | A/L/T = last letter; the beacon takes the same letter. |

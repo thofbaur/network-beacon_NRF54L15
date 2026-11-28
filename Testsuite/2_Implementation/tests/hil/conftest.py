@@ -18,7 +18,7 @@ import ble
 import firmware
 from boards import Boards, load_boards
 from dut import Dut
-from repo import PREREQ, kconfig_has_symbol, BASE, BEACON, CONTROL
+from repo import PREREQ, kconfig_has_symbol, BASE, BEACON
 
 
 class Lab:
@@ -136,10 +136,10 @@ def quiet_dk_b(lab):
     """For the tests of DK A alone (F, G). DK B lies next to DK A: as a
     beacon (e.g. left by an H test) DK A records it and exact counts fail;
     as a Base with autostart (H5, H6, H9, H12) it connects to DK A and reads
-    it out, so scans and readouts of DK A fail. The Control release image
-    advertises only on a button press."""
+    it out, so scans and readouts of DK A fail. Scan_New_Tags only scans
+    (the Control DK image did this until it was retired, Q10)."""
     if lab.boards.dk_b is not None:
-        lab.ensure_b(firmware.control_release())
+        lab.ensure_b(firmware.scan_new_tags())
 
 
 @pytest.fixture
@@ -168,7 +168,24 @@ def require_base_autostart():
                     "(start connecting at boot, without pressing a button)")
 
 
-@pytest.fixture(scope="session")
-def require_commander():
-    if not kconfig_has_symbol(CONTROL / "Kconfig", "DSA_CONTROL_UART_COMMANDS"):
-        pytest.skip(f"{PREREQ}: CONFIG_DSA_CONTROL_UART_COMMANDS in Network_Control_nrf54")
+@pytest.fixture
+def laptop(hil_beacon):
+    """The laptop sends parameter sets (Q10) with the test key. If DK A's
+    versions are nearly used up (they survive resets), its flash is erased
+    first, which also clears every stored parameter."""
+    import laptop as laptop_module
+
+    require_ble()
+    try:
+        sender = laptop_module.Laptop()
+    except ImportError as exc:
+        pytest.skip(f"sending needs Windows' WinRT packages: {exc}")
+    a = hil_beacon.boards.dk_a.beacon_id
+    version = sender.advertised_version(a)
+    if version is not None and version >= laptop_module.VERSION_ERASE_AT:
+        hil_beacon.ensure_a(firmware.beacon_hil(), erase=True)
+        hil_beacon.reset_a()
+    try:
+        yield sender
+    finally:
+        sender.close()

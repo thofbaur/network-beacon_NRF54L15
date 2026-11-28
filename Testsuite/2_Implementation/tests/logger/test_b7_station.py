@@ -129,6 +129,13 @@ def run_readout(st, link, adv=None, idle_timeout=1.0):
 def test_b7_parse_advert_reads_id_and_status(st):
     a = st.parse_advert("DSA", mfg(48, 0x20, 0x15), -70, "dev")
     assert (a.beacon_id, a.radio_status, a.network_status, a.level, a.rssi) == (48, 0x20, 0x15, 5, -70)
+    assert a.param_version is None, "3 bytes: firmware 1.x, no parameter-set version"
+
+
+def test_b7_parse_advert_reads_the_parameter_set_version(st):
+    """Release 2.0 (Q10): a 4th byte, the version of the parameter set."""
+    a = st.parse_advert("DSA", {48 | (0x20 << 8): bytes([0x15, 7])}, -70, "dev")
+    assert (a.beacon_id, a.level, a.param_version) == (48, 5, 7)
 
 
 @pytest.mark.parametrize("name, data", [
@@ -136,7 +143,6 @@ def test_b7_parse_advert_reads_id_and_status(st):
     (None, mfg(48, 0, 5)),
     ("DSA", {}),
     ("DSA", {48: b""}),  # 2 bytes
-    ("DSA", {48: b"\x05\x00"}),  # 4 bytes
 ])
 def test_b7_parse_advert_rejects_others(st, name, data):
     assert st.parse_advert(name, data, -70, "dev") is None

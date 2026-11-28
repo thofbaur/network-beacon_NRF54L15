@@ -18,7 +18,7 @@
 #include "eco_log.h"
 #include "led.h"
 #include "motion.h"
-#include "storage_work_queue.h"
+#include "param_set.h"
 /* Radio Parameters
  *
  */
@@ -40,9 +40,7 @@
 	BT_GAP_MS_TO_SCAN_WINDOW(CONFIG_DSA_ECO_SCAN_WINDOW_MS)
 #define HIGH_ACTIVITY				1
 #define ECO_ACTIVITY				0
-#define COMMAND_TARGET_BROADCAST	0xff
-#define COMMAND_DATA_MAX_LEN		31
-#define COMMAND_QUEUE_DEPTH		4
+#define ADV_DATA_MAX_LEN		31
 /* Renamed from "dsa/radio": low-activity mode was replaced by eco mode and
  * the stored field layout's meaning changed (see DECISIONS.md), so the old
  * key is deliberately abandoned rather than reinterpreted.
@@ -55,7 +53,8 @@
 
 
 
-static uint8_t mfg_data[] = { 0xff, 0x00, 0x00 };
+/* id, radio status, network status, parameter set version (ADV_POS_*). */
+static uint8_t mfg_data[] = { 0xff, 0x00, 0x00, 0x00 };
 
 static const struct bt_data ad[] = {
 	BT_DATA(BT_DATA_NAME_COMPLETE, CONFIG_BT_DEVICE_NAME, strlen(CONFIG_BT_DEVICE_NAME)),
@@ -95,18 +94,13 @@ static uint8_t last_applied_mode = HIGH_ACTIVITY;
 static struct bt_le_scan_param scan_params;
 static struct bt_le_adv_param adv_params;
 static bool advertising_initialized;
-/* Independently tracked so a runtime scan start/stop failure and a boot-time
- * accept-list configuration failure don't clobber each other's state when
- * both fold into the single advertised RADIO_STATUS_SCAN_ERROR bit.
- */
+/* Scan start/stop failure; advertised as RADIO_STATUS_SCAN_ERROR. */
 static bool scan_runtime_fault;
-static bool scan_config_fault;
 
 enum target_action {
     ACTION_NONE = 0,
     ACTION_DSA,
     ACTION_DST,
-    ACTION_DSZ,
     ACTION_DSL,
 };
 
@@ -117,7 +111,6 @@ struct target_device {
 
 static const struct target_device target_devices[] = {
     { .name = "DSA",    .action = ACTION_DSA },
-    { .name = "DSZ", 	.action = ACTION_DSZ },
     { .name = "DST", 	.action = ACTION_DST },
     { .name = "DSL", 	.action = ACTION_DSL },
 };
@@ -126,15 +119,9 @@ struct parsed_advertisement {
 	bool name_found;
 	bool manufacturer_found;
 	uint8_t manufacturer_len;
-	uint8_t manufacturer_data[COMMAND_DATA_MAX_LEN];
+	uint8_t manufacturer_data[ADV_DATA_MAX_LEN];
 };
 
-struct command_msg {
-	uint8_t len;
-	uint8_t data[COMMAND_DATA_MAX_LEN];
-};
-
-static void command_work_handler(struct k_work *work);
 static void radio_status_update_handler(struct k_work *work);
 static void eco_scan_handler(struct k_work *work);
 static void scan_cb(const bt_addr_le_t *addr, int8_t rssi, uint8_t adv_type,
@@ -150,15 +137,12 @@ static int scan_ms_to_units(uint16_t milliseconds, uint16_t *units);
 static bool radio_params_equal(const struct radio_params *a,
 			       const struct radio_params *b);
 
-K_MSGQ_DEFINE(command_msgq, sizeof(struct command_msg), COMMAND_QUEUE_DEPTH, 1);
-static K_WORK_DEFINE(command_work, command_work_handler);
 static K_WORK_DEFINE(radio_status_update_work, radio_status_update_handler);
 static K_WORK_DELAYABLE_DEFINE(eco_scan_work, eco_scan_handler);
 static K_MUTEX_DEFINE(radio_operation_lock);
 
 static uint8_t radio_apply_mode_locked(uint8_t mode);
 static int radio_params_validate(const struct radio_params *params);
-static void scan_init(void);
 
 BUILD_ASSERT(CONFIG_DSA_ECO_SCAN_INTERVAL_MS % 1000 == 0,
 	     "Eco scan burst period must use whole seconds");
@@ -349,7 +333,7 @@ static uint8_t radio_apply_mode_locked(uint8_t mode)
 	}
 
 	scan_params.type = BT_LE_SCAN_TYPE_PASSIVE;
-	scan_params.options = BT_LE_SCAN_OPT_FILTER_ACCEPT_LIST;
+	scan_params.options = BT_LE_SCAN_OPT_NONE;
 
 	if (mode == ECO_ACTIVITY) {
 		scan_params.interval = params_radio.eco_scan_window;
@@ -563,23 +547,29 @@ int radio_params_save(void)
 	return err;
 }
 
-static void evaluate_command_data(const uint8_t *data, uint8_t len)
+/* Applies a complete parameter set (param_set.c, after its MAC and version
+ * checks): every domain back to its firmware defaults, then the triples, all
+ * in one command batch per domain, so each domain validates and saves once.
+ * A rejected value keeps that parameter at its default (logged by the
+ * domain).
+ */
+void radio_apply_parameter_set(const uint8_t *triples, uint8_t count)
 {
-	if ((len % 3U) != 0U) {
-		printk("Rejecting malformed command payload length %u\n", len);
-		return;
-	}
-
 	led_command_begin();
 	network_command_begin();
 	radio_command_begin();
 	motion_command_begin();
 
-	for (uint8_t offset = 0; offset + 2 < len; offset += 3) {
-		uint8_t parameter = data[offset];
-		uint16_t value = sys_get_be16(&data[offset + 1]);
+	led_apply_command(P_MAIN_RESET_PARAMS, 0);
+	network_apply_command(P_NETWORK_RESET_PARAMS, 0);
+	radio_apply_command(P_RADIO_RESET_PARAMS, 0);
+	motion_apply_command(P_MOTION_RESET_PARAMS, 0);
 
-		printk("Command parameter 0x%02x value %u\n", parameter, value);
+	for (uint8_t i = 0; i < count; i++) {
+		uint8_t parameter = triples[3 * i];
+		uint16_t value = sys_get_be16(&triples[3 * i + 1]);
+
+		printk("Parameter 0x%02x value %u\n", parameter, value);
 
 		switch (parameter & P_BASE_MASK) {
 		case P_BASE_MAIN:
@@ -605,59 +595,20 @@ static void evaluate_command_data(const uint8_t *data, uint8_t len)
 	network_command_commit();
 	radio_command_commit();
 	motion_command_commit();
-
 }
 
-static void radio_evaluate_command_data(const uint8_t *data, uint8_t len)
+/* Without the controller's accept list (the laptop's address rotates, Q10)
+ * every advertiser reaches the callback; contacts count only from the known
+ * beacons, as with the accept list before.
+ */
+static bool known_device(const bt_addr_le_t *addr)
 {
-	uint8_t target;
-
-	if (len < 1) {
-		printk("Command data missing target byte\n");
-		return;
+	for (size_t i = 0; i < known_device_table_len; i++) {
+		if (bt_addr_le_eq(addr, &known_device_table[i].addr)) {
+			return true;
+		}
 	}
-
-	target = data[0];
-	if (target != mfg_data[ADV_POS_ID] && target != COMMAND_TARGET_BROADCAST) {
-		printk("Ignoring command for target 0x%02x, own id 0x%02x\n",
-		       target, mfg_data[ADV_POS_ID]);
-		return;
-	}
-
-	evaluate_command_data(&data[1], len - 1);
-}
-
-static void command_work_handler(struct k_work *work)
-{
-	struct command_msg msg;
-
-	ARG_UNUSED(work);
-
-	while (k_msgq_get(&command_msgq, &msg, K_NO_WAIT) == 0) {
-		radio_evaluate_command_data(msg.data, msg.len);
-	}
-}
-
-static void enqueue_command(const struct parsed_advertisement *parsed)
-{
-	int err;
-	struct command_msg msg = { 0 };
-
-	if (!parsed->manufacturer_found) {
-		printk("Command advertisement has no manufacturer data\n");
-		return;
-	}
-
-	msg.len = parsed->manufacturer_len;
-	memcpy(msg.data, parsed->manufacturer_data, msg.len);
-
-	err = k_msgq_put(&command_msgq, &msg, K_NO_WAIT);
-	if (err) {
-		printk("Command queue full, dropping command (err %d)\n", err);
-		return;
-	}
-
-	storage_work_submit(&command_work);
+	return false;
 }
 
 static void scan_cb(const bt_addr_le_t *addr, int8_t rssi, uint8_t adv_type,
@@ -671,8 +622,16 @@ static void scan_cb(const bt_addr_le_t *addr, int8_t rssi, uint8_t adv_type,
 	net_buf_simple_clone(buf, &ad_temp);
 	bt_data_parse(&ad_temp, parse_advertisement_cb, &parsed);
 
+	if (!known_device(addr)) {
+		/* A parameter set carries no name (common_include.h). */
+		if (!parsed.name_found && parsed.manufacturer_found) {
+			param_set_offer(parsed.manufacturer_data,
+					parsed.manufacturer_len);
+		}
+		return;
+	}
+
 	if (parsed.name_found) {
-		printk("Found target device DSA\n");
 		switch (parsed.action) {
 		case ACTION_DSA:
 		case ACTION_DST:
@@ -687,14 +646,10 @@ static void scan_cb(const bt_addr_le_t *addr, int8_t rssi, uint8_t adv_type,
 			}
 			break;
 
-		case ACTION_DSZ:
-			enqueue_command(&parsed);
-			break;
 		default:
 			break;
-		}	
+		}
 	}
-	ARG_UNUSED(addr);
 	ARG_UNUSED(adv_type);
 }
 
@@ -818,28 +773,6 @@ static int scan_ms_to_units(uint16_t milliseconds, uint16_t *units)
 	return 0;
 }
 
-/* Adds every known device to the filter accept list. A failure on any single
- * entry (e.g. the list is full) is reported via RADIO_STATUS_SCAN_ERROR but
- * does not stop the loop or fail the caller: the remaining entries are still
- * worth adding, and scanning proceeds in degraded mode with whichever
- * devices made it in.
- */
-static void scan_init(void)
-{
-	int err;
-
-	scan_config_fault = false;
-	for (size_t i = 0; i < known_device_table_len; i++) {
-		err = bt_le_filter_accept_list_add(&known_device_table[i].addr);
-		if (err) {
-			printk("Failed to add device %u to filter list (err %d)\n", (unsigned int)i, err);
-			scan_config_fault = true;
-		}
-	}
-
-	radio_update_scan_status();
-}
-
 void adv_init(void)
 {
 	adv_params.id = 0U;
@@ -891,14 +824,14 @@ static void radio_status_set_local(uint8_t mask, bool active)
 
 static void radio_update_scan_status(void)
 {
-	radio_status_set_local(RADIO_STATUS_SCAN_ERROR,
-			       scan_runtime_fault || scan_config_fault);
+	radio_status_set_local(RADIO_STATUS_SCAN_ERROR, scan_runtime_fault);
 }
 
 static void adv_prepare_status_data(void)
 {
 	mfg_data[ADV_POS_RADIO_STATUS] = device_get_radio_status();
 	mfg_data[ADV_POS_NETWORK_STATUS] = device_get_network_status();
+	mfg_data[ADV_POS_PARAM_VERSION] = param_set_version();
 }
 
 int radio_init(void)
@@ -935,7 +868,8 @@ int radio_init(void)
 			set_radio_params_init();
 		}
 	}
-	scan_init();
+	param_set_init();
+	radio_update_scan_status();
 	adv_init();
 	return 0;
 }

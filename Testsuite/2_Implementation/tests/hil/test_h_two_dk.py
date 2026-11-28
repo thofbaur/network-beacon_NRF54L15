@@ -1,11 +1,14 @@
 """H1-H14 - hardware tests with DK A (beacon under test) and DK B in a
-changing role: Commander (Control with UART commands), Beacon partner,
-Base, or Scan_New_Tags. See 1_Specification/H_hil_two_dk.md.
+changing role: Beacon partner, Base, or Scan_New_Tags. Parameter sets come
+from the laptop's own Bluetooth (Release 2.0, Q10; hil/laptop.py), which
+replaced the Control DK. See 1_Specification/H_hil_two_dk.md.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
+import hmac
 import time
 
 import pytest
@@ -15,91 +18,58 @@ import firmware
 import frames
 import synthetic
 from repo import SCAN_TAGS, dsa_logger, git, load_module
-from uart import BaseLink, Commander, ScannerLink
+from uart import BaseLink, ScannerLink
 
 pytestmark = [pytest.mark.hil, pytest.mark.two_dk]
 
-# P_* parameter values (shared/common_include.h)
-P_MAIN_LED_ACTIVE = 0x21
-P_MAIN_LED_INTERVAL_S = 0x22
-P_RSSI_NETWORK = 0x64
-P_RSSI_LOCATION = 0x65
-P_NETWORK_RESET_PARAMS = 0x6C
-P_TRACKING_ACTIVE = 0x6D
-P_ADV_INTERVAL_MS = 0x81
-P_SCAN_INTERVAL_MS = 0x83
-P_SCAN_WINDOW_MS = 0x85
-P_ECO_SCAN_PERIOD_S = 0x87
-P_RADIO_RESET_PARAMS = 0x8C
-P_SET_RAD_ACTIVE = 0x8D
-P_MOTION_INACTIVITY_TIMEOUT_S = 0xA2
-BROADCAST = 0xFF
-
 # (parameter, valid value, RTT line on DK A, invalid value or None)
 COMMAND_TABLE = [
-    (P_MAIN_LED_ACTIVE, 1, r"Status LED enabled", 2),
-    (P_MAIN_LED_INTERVAL_S, 5, r"Status LED interval set to 5 s", 0),
-    (P_RSSI_NETWORK, 70, r"Network RSSI threshold set to -70 dBm", 256),
-    (P_RSSI_LOCATION, 90, r"Location RSSI threshold set to -90 dBm", 300),
-    (P_TRACKING_ACTIVE, 0, r"Network contact tracking disabled", 2),
-    (P_MOTION_INACTIVITY_TIMEOUT_S, 60, r"Inactivity timeout set to 60 s", 0),
+    ("P_MAIN_LED_ACTIVE", 1, r"Status LED enabled", 2),
+    ("P_MAIN_LED_INTERVAL_S", 5, r"Status LED interval set to 5 s", 0),
+    ("P_RSSI_NETWORK", 70, r"Network RSSI threshold set to -70 dBm", 256),
+    ("P_RSSI_LOCATION", 90, r"Location RSSI threshold set to -90 dBm", 300),
+    ("P_TRACKING_ACTIVE", 0, r"Network contact tracking disabled", 2),
+    ("P_MOTION_INACTIVITY_TIMEOUT_S", 60, r"Inactivity timeout set to 60 s", 0),
 ]
 
 
-@pytest.fixture
-def commander(hil_beacon, require_commander):
-    hil_beacon.ensure_b(firmware.control_commander())
-    with hil_beacon.dk_b_uart(Commander) as cmd:
-        yield cmd
-
-
-@pytest.mark.parametrize("param, valid, rtt, invalid", COMMAND_TABLE, ids=[hex(c[0]) for c in COMMAND_TABLE])
-def test_h1_command_applied_and_invalid_rejected(hil_beacon, commander, param, valid, rtt, invalid):
-    dut = hil_beacon.dut_a
-    dut.clear()
-    commander.send(hil_beacon.boards.dk_a.beacon_id, param, valid)
-    dut.wait_for(rtt, timeout=15)
+@pytest.mark.parametrize("param, valid, rtt, invalid", COMMAND_TABLE, ids=[c[0] for c in COMMAND_TABLE])
+def test_h1_parameter_applied_and_invalid_rejected(hil_beacon, laptop, param, valid, rtt, invalid):
+    """The laptop's encoder refuses invalid values, so they are signed here
+    directly: the beacon must reject them on its own as well."""
+    dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
+    laptop.send(dut, a, {param: valid}, expect=rtt)
     if invalid is not None:
-        dut.clear()
-        commander.send(hil_beacon.boards.dk_a.beacon_id, param, invalid)
-        dut.wait_for(r"Rejecting", timeout=15)
+        version = laptop.advertised_version(a) + 1
+        body = bytearray(laptop.payload({}, "DSA", version)[:-6])
+        body += bytes([laptop.dc.BY_KEY[param].code]) + invalid.to_bytes(2, "big")
+        payload = bytes(body) + hmac.new(laptop.key, bytes(body), hashlib.sha256).digest()[:6]
+        laptop.send_raw(dut, payload, rf"Parameter set accepted: DSA version {version}\b")
+        assert any("Rejecting" in line for line in dut.lines), "the beacon must reject the invalid value itself"
+    laptop.reset(dut, a)
 
 
-def test_h1_broadcast_and_foreign_target(hil_beacon, commander):
-    dut = hil_beacon.dut_a
-    dut.clear()
-    commander.send(BROADCAST, P_RSSI_NETWORK, 71)
-    dut.wait_for(r"Network RSSI threshold set to -71 dBm", timeout=15)
-    dut.clear()
-    commander.send((hil_beacon.boards.dk_a.beacon_id + 1) & 0xFF, P_RSSI_NETWORK, 72)
-    dut.wait_for(r"Ignoring command for target", timeout=15)
-
-
-def test_h1_parameters_persist_across_reset(hil_beacon, commander):
-    dut = hil_beacon.dut_a
-    commander.send(hil_beacon.boards.dk_a.beacon_id, P_RSSI_NETWORK, 66)
-    dut.wait_for(r"set to -66 dBm", timeout=15)
+def test_h1_parameters_persist_across_reset(hil_beacon, laptop):
+    dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
+    laptop.send(dut, a, {"P_RSSI_NETWORK": 66}, expect=r"set to -66 dBm")
     hil_beacon.reset_a()
     assert not any("No stored network parameters" in line for line in dut.lines)
-    commander.send(hil_beacon.boards.dk_a.beacon_id, P_NETWORK_RESET_PARAMS, 0)
-    dut.wait_for(r"Network parameters reset", timeout=15)
+    laptop.reset(dut, a)
+    assert any("Network parameters reset" in line for line in dut.lines)
 
 
-def test_h2_manual_eco_mode_round_trip(hil_beacon, commander):
-    a = hil_beacon.boards.dk_a.beacon_id
-    commander.send(a, P_ECO_SCAN_PERIOD_S, 10)
-    commander.send(a, P_SET_RAD_ACTIVE, 0)
+def test_h2_manual_eco_mode_round_trip(hil_beacon, laptop):
+    dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
+    laptop.send(dut, a, {"P_ECO_SCAN_PERIOD_S": 10, "P_SET_RAD_ACTIVE": 0})
     time.sleep(5)
-    # In eco mode scanning runs in bursts every 10 s; a command sent for
-    # 15 s must be received.
-    hil_beacon.dut_a.clear()
-    commander.send(a, P_SET_RAD_ACTIVE, 1, duration_ms=15000)
-    hil_beacon.dut_a.wait_for(r"Command parameter 0x8d value 1", timeout=5)
+    # In eco mode scanning runs in bursts every 10 s; the next set reaches
+    # the beacon in one of them.
+    laptop.send(dut, a, {"P_ECO_SCAN_PERIOD_S": 10})  # high activity again: the default
     result = ble.readout(hil_beacon.advert_a())
     assert len(result.eco_sessions) == 1, "leaving eco mode must log one eco session"
     enter, leave = result.eco_sessions[0]
     assert 0 < leave - enter < 120
-    commander.send(a, P_RADIO_RESET_PARAMS, 0)
+    laptop.reset(dut, a)
 
 
 @pytest.fixture
@@ -124,27 +94,19 @@ def test_h3_contacts_with_partner_recorded(hil_beacon, partner_beacon):
     assert all(-100 <= rssi <= -10 for _, _, rssi in partner)
 
 
-def test_h3_thresholds_and_tracking(hil_beacon, partner_beacon, require_commander):
-    a = hil_beacon.boards.dk_a.beacon_id
-    hil_beacon.ensure_b(firmware.control_commander())
-    with hil_beacon.dk_b_uart(Commander) as commander:
-        commander.send(a, P_RSSI_NETWORK, 0)  # nothing is closer than 0 dBm
-    hil_beacon.ensure_b(firmware.beacon_partner())
+def test_h3_thresholds_and_tracking(hil_beacon, partner_beacon, laptop):
+    dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
+    laptop.send(dut, a, {"P_RSSI_NETWORK": 0})  # nothing is closer than 0 dBm
     ble.readout(hil_beacon.advert_a())
     time.sleep(30)
     none = ble.readout(hil_beacon.advert_a())
     assert not [c for c in none.contacts if c[0] == partner_beacon], "threshold 0 must reject every contact"
-    hil_beacon.ensure_b(firmware.control_commander())
-    with hil_beacon.dk_b_uart(Commander) as commander:
-        commander.send(a, P_NETWORK_RESET_PARAMS, 0)
+    laptop.reset(dut, a)
 
 
-def test_h4_location_tag_uses_location_threshold(hil_beacon, require_commander):
-    a = hil_beacon.boards.dk_a.beacon_id
-    hil_beacon.ensure_b(firmware.control_commander())
-    with hil_beacon.dk_b_uart(Commander) as commander:
-        commander.send(a, P_RSSI_NETWORK, 0)
-        commander.send(a, P_RSSI_LOCATION, 255)
+def test_h4_location_tag_uses_location_threshold(hil_beacon, laptop):
+    dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
+    laptop.send(dut, a, {"P_RSSI_NETWORK": 0, "P_RSSI_LOCATION": 255})
     hil_beacon.ensure_b(firmware.beacon_partner(location_tag=True))
     ble.readout(hil_beacon.advert_a())
     time.sleep(30)
@@ -152,9 +114,7 @@ def test_h4_location_tag_uses_location_threshold(hil_beacon, require_commander):
     assert [c for c in result.contacts if c[0] == hil_beacon.boards.dk_b.beacon_id], (
         "DSL partner not recorded although the location threshold accepts everything"
     )
-    hil_beacon.ensure_b(firmware.control_commander())
-    with hil_beacon.dk_b_uart(Commander) as commander:
-        commander.send(a, P_NETWORK_RESET_PARAMS, 0)
+    laptop.reset(dut, a)
 
 
 def contacts_from_base(transfer) -> list[tuple[int, int, int]]:

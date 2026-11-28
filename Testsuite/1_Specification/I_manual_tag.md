@@ -8,8 +8,8 @@ checked by reading the tag out through a DK running the Base firmware and
 `dsa_logger.py` (or `2_Implementation/hil/ble.py`).
 
 **Input signals:** physical stimuli by the tester (button, movement,
-battery removal, supply voltage, distance and placement), commands sent
-with DK B as Commander, time.
+battery removal, supply voltage, distance and placement), parameter sets
+sent from the laptop station (tab *Control*, Release 2.0 Q10), time.
 
 ---
 
@@ -35,8 +35,8 @@ with DK B as Commander, time.
 
 | | |
 |---|---|
-| Input | Commander: `0x21 = 1`, `0x22 = 5`; then `0x23 = 1` (firework), `0x23 = 0`; dev build with `CONFIG_DSA_DEV_ECO_LED_INDICATOR=y` in eco mode |
-| Requirements | Tag, DK B as Commander |
+| Input | Parameter sets: `0x21 = 1, 0x22 = 5`; then `0x21 = 1, 0x22 = 5, 0x23 = 1` (firework); then `0x21 = 1, 0x22 = 5`; dev build with `CONFIG_DSA_DEV_ECO_LED_INDICATOR=y` in eco mode |
+| Requirements | Tag, laptop station with the fleet key |
 | Automated | 👤 manual (visual) |
 | Expected result | Green 30 ms flash every 5 s; firework flickers all LEDs randomly and stops cleanly; dev build: blue solid in eco; production build: no LED in eco. |
 
@@ -44,8 +44,8 @@ with DK B as Commander, time.
 
 | | |
 |---|---|
-| Input | Commander: `0xA1 = 1` (motion active), `0xA2 = 60`; lay the tag still ≥ 70 s (note time); move it (note time); scan advertisement before/after; readout |
-| Requirements | Tag (ADXL367), DK B as Commander and Base |
+| Input | Parameter set `0xA1 = 1` (motion active), `0xA2 = 60`; lay the tag still ≥ 70 s (note time); move it (note time); scan advertisement before/after; readout |
+| Requirements | Tag (ADXL367), laptop station (sets and readout) |
 | Automated | 👤 → ✅ |
 | Expected result | Eco bit (network status bit 7) set after the timeout, cleared after movement; 1 eco session matching the still period ± 5 s; motion-unavailable bit (5) clear. |
 
@@ -117,10 +117,10 @@ delivered (`3_Results/2026-11-22_I6_tag153_c84fa9d-dirty`).
 
 | | |
 |---|---|
-| Input | Power Profiler Kit II as supply; 10 min in normal mode, 10 min in eco mode |
+| Input | Power Profiler Kit II as supply; 10 min in normal mode, 10 min in eco mode; since Release 2.0 (Q10, scan without accept list) also 10 min in normal mode next to many foreign advertisers (e.g. 10+ phones with Bluetooth on), compared with the same place without them |
 | Requirements | Tag, PPK2 |
 | Automated | 👤 manual |
-| Expected result | Average current per mode recorded; battery life estimate ≥ planned deployment duration. |
+| Expected result | Average current per mode recorded; battery life estimate ≥ planned deployment duration; the foreign advertisers raise the current by less than the margin of the battery estimate (the scan callback now sees every advertiser). |
 
 ### I10 – Clock drift of the tag
 

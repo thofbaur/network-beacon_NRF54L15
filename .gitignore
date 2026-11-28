@@ -39,3 +39,8 @@ Network_Python_RRT+UART/*.csv
 Network_Beacon_nrf54/.claude/settings.json
 Network_Python_RRT+UART/*.log
 Network_Python_RRT+UART/*.log
+
+# Fleet key for parameter sets (Release 2.0, Q10): never committed
+Network_Beacon_nrf54/fleet_key.conf
+*.fleet_key.hex
+fleet_key.hex

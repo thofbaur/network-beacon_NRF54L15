@@ -22,7 +22,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from repo import BASE, BEACON, BUILD_OUTPUT, CONFIGS, CONTROL, FIRMWARE_TARGET, REPO, SCAN_TAGS, kconfig_has_symbol
+from repo import BASE, BEACON, BUILD_OUTPUT, CONFIGS, FIRMWARE_TARGET, REPO, SCAN_TAGS, kconfig_has_symbol
 
 DK = "nrf54l15dk/nrf54l15/cpuapp/ns"
 TAG = "nrf54l15tag/nrf54l15/cpuapp/ns"
@@ -235,23 +235,29 @@ def dot_config(build_dir: Path, app_name: str | None = None) -> dict[str, str]:
 
 # ---- images used by the suite ----------------------------------------------
 DEV_CONF = BEACON / "dsa_dev.conf"
+# Every beacon the suite builds carries the public test key (Release 2.0,
+# Q10); the build fails without a key. A production build takes its key
+# from Network_Beacon_nrf54/fleet_key.conf instead (E3 checks a real one).
+TEST_KEY_CONF = CONFIGS / "test_fleet_key.conf"
+TEST_KEY_HEX = CONFIGS / "test_fleet_key.hex"
 
 
 def beacon_release(board: str = DK) -> Image:
-    return Image("beacon_release" + ("_tag" if board == TAG else ""), BEACON, board)
+    return Image("beacon_release" + ("_tag" if board == TAG else ""), BEACON, board, (TEST_KEY_CONF,))
 
 
 def beacon_dev() -> Image:
-    return Image("beacon_dev", BEACON, DK, (DEV_CONF,))
+    return Image("beacon_dev", BEACON, DK, (TEST_KEY_CONF, DEV_CONF))
 
 
 def beacon_hil(extra: tuple[Path, ...] = (), defines: tuple[str, ...] = (), suffix: str = "") -> Image:
-    return Image(f"beacon_hil{suffix}", BEACON, DK, (DEV_CONF, CONFIGS / "hil.conf", *extra), defines)
+    return Image(f"beacon_hil{suffix}", BEACON, DK, (TEST_KEY_CONF, DEV_CONF, CONFIGS / "hil.conf", *extra),
+                 defines)
 
 
 def beacon_partner(location_tag: bool = False) -> Image:
     confs = (CONFIGS / "beacon_as_location_tag.conf",) if location_tag else ()
-    return Image("beacon_partner" + ("_dsl" if location_tag else ""), BEACON, DK, confs)
+    return Image("beacon_partner" + ("_dsl" if location_tag else ""), BEACON, DK, (TEST_KEY_CONF, *confs))
 
 
 # Firmware addition the Base chain tests need (prerequisite): connect at boot
@@ -268,14 +274,6 @@ def base_hil(target_id: int) -> Image:
 
 def base_release() -> Image:
     return Image("base_release", BASE, DK)
-
-
-def control_release() -> Image:
-    return Image("control_release", CONTROL, DK)
-
-
-def control_commander() -> Image:
-    return Image("control_commander", CONTROL, DK, (CONFIGS / "control_uart_commands.conf",))
 
 
 def scan_new_tags() -> Image:

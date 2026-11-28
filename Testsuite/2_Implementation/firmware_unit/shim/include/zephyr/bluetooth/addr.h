@@ -19,4 +19,9 @@ static inline int bt_addr_le_cmp(const bt_addr_le_t *a, const bt_addr_le_t *b)
 {
 	return memcmp(a, b, sizeof(*a));
 }
+
+static inline bool bt_addr_le_eq(const bt_addr_le_t *a, const bt_addr_le_t *b)
+{
+	return memcmp(a, b, sizeof(*a)) == 0;
+}
 #endif

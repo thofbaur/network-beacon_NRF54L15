@@ -316,16 +316,15 @@ hardware by F1: reads return the stored length, identical writes return 0,
 
 | | |
 |---|---|
-| What is tested | Advertisement content, accept list, the command path from raw advertising reports, radio parameter validation and persistence, eco scanning. |
-| Input signals | Own identity = DK address of ID 254; advertising reports via the captured scan callback as raw AD bytes `[len, 0x09, name…][len, 0xFF, manufacturer…]` with an RSSI; command reports from `"DSZ"` with manufacturer data `[target, param, HI(value), LO(value)]…` (exactly as Control builds them); BLE stack errors; `radio_set_eco_override(bool)` (as motion.c calls it); settings record `dsa/radio2` (17 bytes); time |
+| What is tested | Advertisement content, the scan without accept list (contacts only from known beacons), the parameter-set path from raw advertising reports (routing; signing and versions in C12), radio parameter validation and persistence, eco scanning. |
+| Input signals | Own identity = DK address of ID 254; advertising reports via the captured scan callback as raw AD bytes `[len, 0x09, name…][len, 0xFF, manufacturer…]` with an RSSI; parameter sets as the laptop station sends them (`param_set_helper.h`: no name, `FF FF C1 version 'A' (param, HI, LO)… MAC`, signed with the test key, from an address that is not a known beacon; `send_set(p, v)` = the next version with one parameter, `send_empty_set()` = the next version with none); BLE stack errors; `radio_set_eco_override(bool)` (as motion.c calls it); settings record `dsa/radio2` (17 bytes); time |
 | Implementation | `2_Implementation/firmware_unit/tests/test_c9_radio.c` |
 
 | Case | Input | Expected result |
 |---|---|---|
-| `c9_init_adds_every_known_device_to_accept_list` | `radio_init()` + `radio_start()` | 173 accept-list adds; no scan error. |
-| `c9_accept_list_failure_sets_scan_error_but_keeps_advertising` | Accept-list add `-ENOMEM` | Scan-error bit; advertising. |
-| `c9_advertisement_carries_name_id_and_status_bytes` | Network status 0x35 before boot | Name `DSA`; manufacturer `[254, radio status, 0x35]`. |
-| `c9_default_radio_timing_is_applied` | Boot with production Kconfig | Adv 144/192; scan 11200/192, passive, accept-list filter. |
+| `c9_scan_takes_every_advertiser_without_accept_list` | `radio_init()` + `radio_start()` | No accept-list add, no accept-list scan option; no scan error. |
+| `c9_advertisement_carries_name_id_and_status_bytes` | Network status 0x35 before boot | Name `DSA`; manufacturer `[254, radio status, 0x35, 0]` (4th byte: parameter-set version). |
+| `c9_default_radio_timing_is_applied` | Boot with production Kconfig | Adv 144/192; scan 11200/192, passive, no accept-list filter. |
 | `c9_start_fails_when_advertising_fails` | `adv_start_err = -EIO` | `radio_start()` = `-EIO`. |
 | `c9_scan_failure_is_degraded_mode` | `scan_start_err = -EIO` | `radio_start()` = 0; scan-error bit. |
 | `c9_nus_init_failure_sets_nus_error_bit` | `nus_service_init` → `-EIO` | Bit 1 set. |
@@ -333,32 +332,34 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c9_status_update_skipped_while_nus_connected` | NUS connected; `adv_update()` | No advertising-data update. |
 | `c9_dsa_dst_dsl_advertisements_are_contacts` | `DSA`/`DST`/`DSL` with manufacturer `[7, 0, 0]` at −61/−62/−63 dBm | 3 contacts id 7; only DSL as location tag. |
 | `c9_other_names_and_missing_id_are_ignored` | `DSB`, `DSAX`, `DS` with `[7,0,0]`; `DSA` without manufacturer data | No contact. |
+| `c9_contacts_only_from_known_beacons` | `DSA` `[7,0,0]` from the laptop address, then from tag 1's address | No contact, then 1 contact. |
+| `c9_four_byte_beacon_advertisement_is_a_contact` | `DSA` `[7,0,0,3]` | 1 contact id 7. |
 | `c9_malformed_ad_structures_do_not_crash` | `10 09 'D' 'S' 'A'` (length beyond end); `00 FF 01 02` | No contact, no crash. |
-| `c9_command_for_own_id_is_routed_by_parameter_base` | `DSZ` `[254, 0x21 00 01, 0x64 00 46, 0xA2 02 58]` | LED (0x21, 1), network (0x64, 70), motion (0xA2, 600); each domain begin/commit once. |
-| `c9_broadcast_command_is_accepted` | `[0xFF, 0x65 00 5A]` | Network command applied. |
-| `c9_command_for_other_id_is_ignored` | `[1, 0x64 00 5A]` | Nothing applied. |
-| `c9_command_with_partial_triple_is_rejected` | `[254, 0x64 00 46, 0x65 00]` | Nothing applied. |
-| `c9_unknown_parameter_base_is_skipped` | `[254, 0x40 00 01, 0x64 00 46]` | Only the network command. |
-| `c9_command_without_manufacturer_data_is_ignored` | `DSZ` without manufacturer data | Nothing applied. |
-| `c9_command_queue_holds_four_commands` | 5 command reports before work runs | 4 applied; `Command queue full` logged. |
+| `c9_set_resets_every_domain_then_routes_by_parameter_base` | Set v1: `0x21=1, 0x64=70, 0xA2=600` | Each domain first gets its `*_RESET_PARAMS`, then LED (0x21, 1), network (0x64, 70), motion (0xA2, 600); each domain begin/commit once. |
+| `c9_empty_set_resets_every_domain` | Set without parameters | Every domain gets its reset only; version 1. |
+| `c9_set_with_partial_triple_is_ignored` | Signed set v1 with one byte appended | Nothing applied; version 0. |
+| `c9_unknown_parameter_base_is_skipped` | Set `0x40=1, 0x64=70` | Resets, then the network value; `Unknown parameter base 0x40` logged. |
+| `c9_dsz_command_is_ignored` | `DSZ` `[254, 0x64 00 46]` from the laptop and from tag 1 | Nothing applied, no contact. |
+| `c9_set_queue_holds_four_sets` | Sets v1–v5 before the work runs | 4 applied; `Parameter set queue full` logged; version 4. |
+| `c9_version_is_advertised` | Two sets | Manufacturer data 4 bytes, 4th = 2. |
 | `c9_adv_interval_command_applies_and_persists` | `P_ADV_INTERVAL_MS = 1000` | Adv 1600/1600; `dsa/radio2` saved. |
-| `c9_adv_interval_bounds` | 19, 20, 10240, 10241 ms | 19 rejected; 32; 0x4000; 10241 rejected. |
+| `c9_adv_interval_bounds` | 19, 20, 10240, 10241 ms (one set each) | 19 rejected (default 144); 32; 0x4000; 10241 rejected (default 144). |
 | `c9_scan_window_above_interval_is_rejected` | `P_SCAN_WINDOW_MS = 8000` | Window stays 192; not saved. |
-| `c9_scan_interval_bounds` | 10241, 10240, 100 ms | Rejected; 0x4000; rejected (below window). |
+| `c9_scan_interval_bounds` | 10241, 10240, 100 ms (one set each) | Default 11200; 0x4000; set rejected (below window), 0x4000 kept. |
 | `c9_zero_eco_scan_period_is_rejected` | `P_ECO_SCAN_PERIOD_S = 0` | Not saved. |
-| `c9_reset_command_restores_default_timing` | Adv 1000 ms, then `P_RADIO_RESET_PARAMS` | Adv 144. |
+| `c9_next_set_without_the_parameter_restores_default_timing` | Set adv 1000 ms, then a set without parameters | Adv 1600, then 144. |
 | `c9_saved_radio_parameters_are_applied_at_boot` | Record: adv 1600/1600, eco 144/192, scan 11200/192, eco window 160, period 300, mode 1 | Adv 1600; no fault. |
 | `c9_invalid_saved_radio_parameters_fall_back_to_defaults` | Record all zero, mode 1 | Adv 144; radio-param fault. |
 | `c9_motion_eco_override_scans_in_bursts` | Override on; advance 100 ms; advance 299.999 s; advance 1 ms | Burst 160/160; scan stops after 100 ms; next burst exactly after 300 s; 1 eco enter. |
 | `c9_eco_session_logged_only_on_real_transitions` | Override on, on, off, off | 1 enter, 1 leave; normal scanning restored. |
 | `c9_eco_override_keeps_normal_advertising_interval` | Override on | Adv min 144. |
-| `c9_manual_eco_mode_keeps_periodic_scan_bursts` | Command `P_SET_RAD_ACTIVE = 0`; advance 305 s | ≥ 1 new scan start (finding 4). |
+| `c9_manual_eco_mode_keeps_periodic_scan_bursts` | Set `P_SET_RAD_ACTIVE = 0`; advance 305 s | ≥ 1 new scan start (finding 4). |
 | `c9_manual_eco_mode_can_be_left_by_command` | As above; advance past the first burst, then in 10 ms steps until the next burst scans; `P_SET_RAD_ACTIVE = 1` | Burst within one period; eco leave logged; continuous scan with window 192 (finding 4). |
 | `c9_saved_eco_mode_scans_in_bursts_after_boot` | Stored radio record with mode 0 (eco); boot; advance 305 s | 1 eco enter, LED suspended, eco bit set, burst window 160, ≥ 1 new scan start (finding 4). |
-| `c9_eco_led_and_status_bit_same_for_both_triggers` | Command eco, command high; override on, override off | Each entry: LED suspend + eco bit set; each exit: LED resume + eco bit clear; 2 enter, 2 leave (finding 4). |
-| `c9_motion_override_ends_inside_manual_eco_keeps_bursts` | Command eco; override on, off; advance 305 s | 1 enter, 0 leave, no LED resume, eco bit stays set, new burst with window 160 (finding 4). |
-| `c9_leaving_eco_keeps_continuous_scan` | Command eco; advance 50 ms (inside a burst); command high; advance 2 periods | No further scan stop; scanning with window 192 (regression guard). |
-| `c9_eco_burst_start_failure_sets_scan_error` | Scan start fails; command eco; clear the failure; advance 305 s | Scan error bit set by the failed burst, cleared by the next good one (finding 4). |
+| `c9_eco_led_and_status_bit_same_for_both_triggers` | Set eco, set high; override on, override off | Each entry: LED suspend + eco bit set; each exit: LED resume + eco bit clear; 2 enter, 2 leave (finding 4). |
+| `c9_motion_override_ends_inside_manual_eco_keeps_bursts` | Set eco; override on, off; advance 305 s | 1 enter, 0 leave, no LED resume, eco bit stays set, new burst with window 160 (finding 4). |
+| `c9_leaving_eco_keeps_continuous_scan` | Set eco; advance 50 ms (inside a burst); set high; advance 2 periods | No further scan stop; scanning with window 192 (regression guard). |
+| `c9_eco_burst_start_failure_sets_scan_error` | Scan start fails; set eco; clear the failure; advance 305 s | Scan error bit set by the failed burst, cleared by the next good one (finding 4). |
 
 ---
 
@@ -415,3 +416,36 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c11_periodic_measurement_updates_status` | 3100 mV at init; 2600 mV; advance 4 h − 1 ms, 1 ms | 1 read, then 2; 2600 mV; status 2. |
 | `c11_failed_read_keeps_last_value` | 3100 mV; read error; advance 4 h; error off; advance 4 h | 3100 mV kept; 3 reads. |
 | `c11_negative_sample_is_rejected` | Raw −5 | No value (`-ENODATA`). |
+
+---
+
+### C12 – Parameter sets: command_auth.c, param_set.c (Release 2.0, Q10)
+
+| | |
+|---|---|
+| What is tested | SHA-256 and HMAC-SHA256 against reference values from Python's `hashlib`/`hmac` (RFC 4231); the fleet key fingerprint; a set signed by Python (the same bytes as in D4); format checks, own type only, version rules (higher, same, lower), MAC, the stored version across a reboot, complete sets, the 6-parameter limit, storage failure. |
+| Input signals | Parameter sets from `param_set_helper.h` (test key 00..0f), raw manufacturer data (changed MAC, value, company ID, marker; signed with another key), delivered from the laptop address or a known beacon address; settings save error; reboot (RAM state reset, settings kept). |
+| Builds | `c12_param_set_dsa` (`CONFIG_BT_DEVICE_NAME "DSA"`) and `c12_param_set_dsl` (`"DSL"`): the own type is the last letter of the name; every case runs in both. |
+| Implementation | `2_Implementation/firmware_unit/tests/test_c12_param_set.c` |
+
+| Case | Input | Expected result |
+|---|---|---|
+| `c12_sha256_matches_reference` | `"abc"`, empty, 1000 × `'a'` | Python's SHA-256. |
+| `c12_hmac_sha256_matches_rfc4231_case_2` | Key `"Jefe"`, `"what do ya want for nothing?"` | `5bdcc146…3843`. |
+| `c12_fingerprint_of_the_test_key` | Boot with the test key | `be45cb26` returned and printed. |
+| `c12_set_signed_by_python_is_checked_like_the_beacon` | `FF FF C1 05 41 64 00 46` + Python's MAC | Helper builds the same bytes; MAC accepted; DSA build runs version 5, DSL build ignores it (type A). |
+| `c12_boots_with_version_0` | Boot without a stored version | Version 0, advertised 0. |
+| `c12_set_for_own_type_is_accepted_saved_and_advertised` | Set v7 for the own type | Version 7 run, advertised and stored (`dsa/paramset`); log `Parameter set accepted: <name> version 7`; reset then value. |
+| `c12_set_for_other_type_is_skipped_silently` | Set v7 for the other type | Nothing applied, no log line. |
+| `c12_version_kept_across_a_reboot` | Set v9; reboot; set v9 again | Version 9 after the reboot, advertised; not applied again. |
+| `c12_same_version_is_skipped_silently` | Set v3, then 5 × v3 | Applied once; no further log line. |
+| `c12_lower_version_is_rejected_with_one_log_line` | Set v10, then 2 × v4 | Version stays 10; one `rejected: version 4 lower than 10`. |
+| `c12_wrong_mac_is_rejected` | Last MAC byte flipped | Nothing applied; `rejected: MAC (version 2)`. |
+| `c12_changed_value_breaks_the_mac` | Value 70 → 99, MAC unchanged | Nothing applied. |
+| `c12_set_signed_with_another_key_is_rejected` | MAC with key `AA 00 …` | Nothing applied. |
+| `c12_repeats_reach_the_queue_once` | 5 × the same set before the work runs | Applied once, no `queue full`. |
+| `c12_missed_version_ends_with_the_complete_newer_set` | v1 motion timeout 600; v2 missed; v3 LED on, RSSI 60 | After v3 motion gets only its reset (v1's value gone); LED and network reset + value. |
+| `c12_six_parameters_fit_seven_do_not` | 6 triples (29 bytes), then 7 | 6 applied (version 1); 7 ignored (version stays 1). |
+| `c12_wrong_company_or_marker_is_ignored` | Company 0x0059; marker 0xC2 | Nothing applied. |
+| `c12_set_from_a_known_beacon_address_is_not_a_set` | Valid set from tag 1's address | Nothing applied. |
+| `c12_storage_failure_keeps_the_set_applied` | Settings save `-EIO` | Version 4 run; `version not saved` logged. |

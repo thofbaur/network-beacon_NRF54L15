@@ -38,10 +38,39 @@
  */
 #define DSA_NUS_ACK_MAGIC			0xAC
 
-/* Manufacturer-data byte positions. */
+/* Manufacturer-data byte positions. ADV_POS_PARAM_VERSION (Release 2.0,
+ * Q10): the version of the parameter set the beacon runs, 0 = firmware
+ * defaults. Receivers accept 3 or more bytes.
+ */
 #define ADV_POS_ID 0
 #define ADV_POS_RADIO_STATUS 1
 #define ADV_POS_NETWORK_STATUS 2
+#define ADV_POS_PARAM_VERSION 3
+#define ADV_MFG_MIN_LEN 3
+
+/* Parameter set from the laptop station (Release 2.0, Q10; DECISIONS.md).
+ * One legacy advertisement without a name, manufacturer data:
+ *   [0..1] company ID 0xFFFF (little endian, reserved for tests/internal use)
+ *   [2]    marker PARAM_SET_MARKER
+ *   [3]    version 1-255 (per beacon type)
+ *   [4]    beacon type: last letter of the advertised name ('A', 'L', 'T')
+ *   [5..]  0-6 triples (parameter, value high byte, value low byte)
+ *   last 6 bytes: first 6 bytes of HMAC-SHA256(fleet key, bytes [0..] up to
+ *          the last triple)
+ * The set is complete: the beacon resets every parameter to its firmware
+ * default, then applies the triples.
+ */
+#define PARAM_SET_COMPANY_ID		0xFFFF
+#define PARAM_SET_MARKER		0xC1
+#define PARAM_SET_POS_MARKER		2
+#define PARAM_SET_POS_VERSION		3
+#define PARAM_SET_POS_TYPE		4
+#define PARAM_SET_POS_TRIPLES		5
+#define PARAM_SET_MAX_TRIPLES		6
+#define PARAM_SET_MAC_LEN		6
+#define PARAM_SET_MIN_LEN		(PARAM_SET_POS_TRIPLES + PARAM_SET_MAC_LEN)
+#define PARAM_SET_MAX_LEN \
+	(PARAM_SET_POS_TRIPLES + 3 * PARAM_SET_MAX_TRIPLES + PARAM_SET_MAC_LEN)
 
 /* Radio and advertising status bits.
  * Bit 0: scanning isn't tracking contacts right now, whether because a

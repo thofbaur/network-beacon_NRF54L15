@@ -91,6 +91,40 @@ ol.finished time { color: var(--muted); margin-right: 8px; font-variant-numeric:
 .alert { background: var(--bad-soft); color: var(--bad); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }
 .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
 .filters label { display: flex; align-items: center; gap: 6px; }
+tr.deactivated td { color: var(--muted); }
+button.row-btn { height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line-strong);
+  background: var(--panel); color: var(--text); font: 600 12.5px inherit; cursor: pointer; }
+/* Control (Q10) */
+.mono { font-family: ui-monospace, Consolas, monospace; }
+.keyline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 13px; font-weight: 400; }
+.panel h2.flex { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.panel h2 .right { margin-left: auto; }
+.pset td { vertical-align: middle; }
+.pset tr.group td { background: var(--bg); font-weight: 700; color: var(--muted); font-size: 12.5px; text-transform: uppercase;
+  letter-spacing: .04em; padding-top: 10px; }
+.pset tr.changed td { background: var(--accent-soft); }
+.pset tr.invalid td { background: var(--bad-soft); }
+.pset tr.na td { color: var(--muted); }
+.pset input[type=text], .pset select { height: 32px; width: 150px; border-radius: 8px; border: 1px solid var(--line-strong);
+  background: var(--panel); color: var(--text); font: inherit; padding: 0 8px; }
+.pset .unit { color: var(--muted); margin-left: 6px; }
+.cfooter { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; padding-top: 12px;
+  border-top: 1px solid var(--line); }
+.cfooter .count { font-weight: 600; }
+.cfooter .count.bad { color: var(--bad); }
+.cfooter .spacer { flex: 1; }
+.warnbox { background: var(--bad-soft); color: var(--bad); border-radius: 8px; padding: 8px 12px; margin-top: 12px; font-weight: 600; }
+.sendline { margin-top: 10px; color: var(--muted); font-size: 13px; }
+.grid2 { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; align-items: start; margin-top: 16px; }
+@media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } }
+.grid2 .panel + .panel { margin-top: 0; }
+ol.hist { list-style: none; margin: 0; padding: 0; max-height: 560px; overflow: auto; }
+ol.hist li { padding: 10px 0; border-bottom: 1px solid var(--line); }
+ol.hist .top { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+ol.hist .v { font-weight: 700; }
+ol.hist time { color: var(--muted); font-size: 12.5px; }
+ol.hist ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+ol.hist .btn { height: 28px; padding: 0 10px; margin-left: auto; font-size: 13px; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -103,8 +137,9 @@ ol.finished time { color: var(--muted); margin-right: 8px; font-variant-numeric:
   <nav role="tablist">
     <button role="tab" id="tab-readout" aria-selected="true" aria-controls="view-readout">Readout</button>
     <button role="tab" id="tab-beacons" aria-selected="false" aria-controls="view-beacons">Beacon states</button>
+    <button role="tab" id="tab-control" aria-selected="false" aria-controls="view-control">Control</button>
   </nav>
-  <div class="status"><span id="mode" class="pill stopped">Stopped</span><span id="logfile"></span></div>
+  <div class="status"><span id="mode" class="pill stopped">Stopped</span><span id="sendpill" class="pill running" hidden></span><span id="logfile"></span></div>
 </header>
 
 <main>
@@ -194,9 +229,56 @@ ol.finished time { color: var(--muted); margin-right: 8px; font-variant-numeric:
       <label><input type="checkbox" id="filter-battery"> Battery not ok</label>
       <label><input type="checkbox" id="filter-status"> Status message</label>
       <label><input type="checkbox" id="filter-failed"> Not finished or never read</label>
+      <label><input type="checkbox" id="filter-deactivated" checked> Hide deactivated</label>
     </div>
     <div class="scroll" style="max-height:none">
       <table id="state-table"><thead></thead><tbody></tbody></table>
+    </div>
+  </div>
+</section>
+
+<section id="view-control" role="tabpanel" aria-labelledby="tab-control" hidden>
+  <div class="panel">
+    <h2 class="flex">Parameter set
+      <span class="row" id="ctypes" role="group" aria-label="Beacon type"></span>
+      <small id="active-sub"></small>
+      <span class="right keyline" id="keyline"></span></h2>
+    <div class="scroll" style="max-height:none">
+      <table class="pset">
+        <thead><tr><th>Parameter</th><th class="num">Default</th><th class="num" id="active-head">Active</th><th>New value</th><th>Range</th><th title="The change goes into the set of every type">All types</th><th></th></tr></thead>
+        <tbody id="pset"></tbody>
+      </table>
+    </div>
+    <div id="cwarn"></div>
+    <div class="cfooter">
+      <span class="count" id="ccount"></span>
+      <span class="hint" style="margin:0">A set lists the values that differ from the firmware defaults; a beacon that missed a version still ends up with the full set.</span>
+      <span class="spacer"></span>
+      <button class="btn" id="cdiscard">Discard changes</button>
+      <button class="btn danger" id="cstop">Stop sending</button>
+      <button class="btn primary" id="csend"></button>
+    </div>
+    <div class="sendline" id="sendline"></div>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <h2>Beacons <small id="cbeacon-sub"></small></h2>
+      <div class="filters">
+        <input type="search" id="cf-text" placeholder="Filter (ID, type …)" aria-label="Filter">
+        <label><input type="checkbox" id="cf-dsa" checked> DSA</label>
+        <label><input type="checkbox" id="cf-dsl" checked> DSL</label>
+        <label><input type="checkbox" id="cf-old"> Not on the active version</label>
+        <label><input type="checkbox" id="cf-range"> In range only</label>
+        <label><input type="checkbox" id="cf-deact" checked> Hide deactivated</label>
+      </div>
+      <div class="scroll">
+        <table id="ctable"><thead></thead><tbody></tbody></table>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>History <small>Commands.log · changes against the previous version</small></h2>
+      <ol class="hist" id="chist"></ol>
     </div>
   </div>
 </section>
@@ -312,7 +394,7 @@ function renderRange() {
 const STATE_NUM = new Set(["id", "self_reports", "eco_sessions", "voltage_mv", "uptime_s", "rssi", "level"]);
 const STATE_LABEL = {id: "ID", type: "Type", last_readout: "Last readout", result: "Result", self_reports: "Self-reports",
   eco_sessions: "Eco sessions", voltage_mv: "Voltage mV", battery: "Battery", status_byte: "Status byte", status: "Status",
-  uptime_s: "Uptime", last_seen: "Last seen", rssi: "RSSI", level: "Level"};
+  uptime_s: "Uptime", last_seen: "Last seen", rssi: "RSSI", level: "Level", deactivated: "Deactivated"};
 function uptime(s) {
   if (s === "") return "";
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
@@ -324,9 +406,15 @@ function renderStates() {
     show: name === "battery" ? (r) => r[i] && r[i] !== "ok" ? `<span class="tag ${r[i] === "low" ? "warn" : "bad"}">${esc(r[i])}</span>` : esc(r[i])
         : name === "status" ? (r) => r[i] && r[i] !== "-" ? `<span class="tag warn">${esc(r[i])}</span>` : esc(r[i])
         : name === "result" ? (r) => r[i] && r[i] !== "finished" ? `<span class="tag bad">${esc(r[i])}</span>` : esc(r[i])
-        : name === "uptime_s" ? (r) => esc(uptime(r[i])) : null,
+        : name === "uptime_s" ? (r) => esc(uptime(r[i]))
+        : name === "deactivated" ? (r) => !r[i] ? ""
+          : heardAgain(r) ? `<span class="tag warn">deactivated ${esc(r[i])}, heard again</span>`
+          : `<span class="tag skip">deactivated ${esc(r[i])}</span>` : null,
   }));
   const idx = Object.fromEntries(beacons.columns.map((c, i) => [c, i]));
+  function heardAgain(r) { return r[idx.deactivated] && r[idx.last_seen] > r[idx.deactivated]; }
+  if (idx.deactivated !== undefined) cols.push({label: "", get: (r) => r[idx.deactivated], show: (r) =>
+    `<button class="row-btn" data-id="${esc(r[idx.id])}" data-on="${r[idx.deactivated] ? "false" : "true"}">${r[idx.deactivated] ? "Activate" : "Deactivate"}</button>`});
   const text = $("filter-text").value.trim().toLowerCase();
   const rows = beacons.rows.filter((r) =>
     ((r[idx.type] === "DSA" && $("filter-dsa").checked) || (r[idx.type] === "DSL" && $("filter-dsl").checked) ||
@@ -335,14 +423,26 @@ function renderStates() {
     (!$("filter-status").checked || (r[idx.status] && r[idx.status] !== "-")) &&
     (!$("filter-failed").checked || r[idx.result] !== "finished") &&
     (!text || r.join(" ").toLowerCase().includes(text)));
-  const sorted = sortable($("state-table"), cols, rows, "state", 0);
-  $("state-table").querySelector("tbody").innerHTML = sorted.map((r) => "<tr>" + cols.map((c) =>
+  const shown = rows.filter((r) => !$("filter-deactivated").checked || !r[idx.deactivated]);
+  const hidden = rows.length - shown.length;
+  const sorted = sortable($("state-table"), cols, shown, "state", 0);
+  $("state-table").querySelector("tbody").innerHTML = sorted.map((r) =>
+    `<tr class="${r[idx.deactivated] ? "deactivated" : ""}">` + cols.map((c) =>
     `<td class="${c.num ? "num" : ""}">${c.show ? c.show(r) : esc(c.get(r))}</td>`).join("") + "</tr>").join("")
     || `<tr><td colspan="${cols.length}" class="empty">No beacon.</td></tr>`;
-  $("state-sub").textContent = `${rows.length} of ${beacons.rows.length} beacons`;
+  $("state-sub").textContent = `${shown.length} of ${beacons.rows.length} beacons` +
+    (hidden ? `, ${hidden} deactivated hidden` : "");
 }
-["filter-text", "filter-dsa", "filter-dsl", "filter-battery", "filter-status", "filter-failed"].forEach((id) =>
-  $(id).addEventListener("input", renderStates));
+["filter-text", "filter-dsa", "filter-dsl", "filter-battery", "filter-status", "filter-failed", "filter-deactivated"]
+  .forEach((id) => $(id).addEventListener("input", renderStates));
+$("state-table").addEventListener("click", async (e) => {
+  const b = e.target.closest("button.row-btn");
+  if (!b) return;
+  const on = b.dataset.on === "true";
+  if (on && !confirm(`Deactivate beacon ${b.dataset.id}? It is still read out when heard.`)) return;
+  try { beacons = await api("/api/beacons/deactivate", {id: Number(b.dataset.id), deactivated: on}); renderStates(); pollStatus(); }
+  catch (err) { showAlert(err.message); }
+});
 
 // ---- render ----------------------------------------------------------------
 function render() {
@@ -389,19 +489,208 @@ function render() {
     || `<li class="empty">None yet.</li>`;
   renderRange();
 }
-function renderAll() { render(); renderStates(); }
+function renderAll() { render(); renderStates(); renderControl(); }
+
+// ---- Control (parameter sets, Q10) -------------------------------------------
+const TYPES = ["DSA", "DSL"];
+let ctrl = null;           // GET /api/control
+let ctype = "DSA";         // type in the editor
+const edits = {DSA: {}, DSL: {}};  // type -> parameter key -> entered value (NaN: not a number)
+const allTypes = {};       // parameter key -> false when a change is for the shown type only
+
+const P = () => ctrl.parameters;
+const activeValues = (t) => (ctrl.types[t].active ? ctrl.types[t].active.values : {});
+// A parameter whose default is a range (advertising intervals: 90-120 ms)
+// has no single default value: null stands for "the firmware default".
+const rangeDefault = (p) => p.default_text !== String(p.default);
+const valueIn = (set, p) => (p.key in set ? set[p.key] : rangeDefault(p) ? null : p.default);
+const isDefault = (p, v) => v === null || (!rangeDefault(p) && v === p.default);
+const applies = (t, p) => p.types.includes(t);
+const current = (t, p) => (p.key in edits[t] ? edits[t][p.key] : valueIn(activeValues(t), p));
+const invalid = (p, v) => v !== null && (!Number.isInteger(v) || v < p.min || v > p.max);
+const choices = (p) => !p.boolean ? null : p.key === "P_SET_RAD_ACTIVE" ? {1: "high activity", 0: "eco mode"} : {1: "on", 0: "off"};
+function showValue(p, v, isDefaultColumn) {
+  if (v === undefined) return "";
+  if (v === null || (isDefaultColumn && rangeDefault(p))) return `${p.default_text} ${p.unit}`;
+  const c = choices(p);
+  return c ? c[v] : `${v}${p.unit ? " " + p.unit : ""}`;
+}
+function newSet(t) {
+  const set = {};
+  for (const p of P()) {
+    const v = current(t, p);
+    if (!isDefault(p, v)) set[p.key] = v;
+  }
+  return set;
+}
+const sameSet = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+const typeChanged = (t) => !sameSet(newSet(t), activeValues(t)) && (ctrl.types[t].active || Object.keys(newSet(t)).length);
+const badInType = (t) => P().some((p) => applies(t, p) && invalid(p, current(t, p)));
+
+function setEdit(p, v) {
+  const targets = (allTypes[p.key] !== false && p.types.length > 1) ? TYPES.filter((t) => applies(t, p)) : [ctype];
+  for (const t of targets) {
+    if (v === valueIn(activeValues(t), p)) delete edits[t][p.key]; else edits[t][p.key] = v;
+  }
+}
+
+function renderSet() {
+  const t = ctype, info = ctrl.types[t], act = info.active;
+  $("ctypes").innerHTML = TYPES.map((x) => `<button class="seg" aria-pressed="${x === t}" data-t="${x}">${x}${typeChanged(x) ? " *" : ""}</button>`).join("");
+  $("ctypes").querySelectorAll("button").forEach((b) => b.onclick = () => { ctype = b.dataset.t; renderSet(); });
+  $("active-head").textContent = act ? `Active (v${act.version})` : "Active";
+  $("active-sub").textContent = act ? `${t}: version ${act.version} since ${act.time}` : `${t}: no set sent yet (firmware defaults)`;
+  const k = ctrl.key;
+  const share = ctrl.share_across_devices;
+  $("keyline").innerHTML = (k.ok ? `<span class="tag read">Fleet key</span><span class="mono">fingerprint ${esc(k.fingerprint)}</span>`
+      : `<span class="tag bad">${esc(k.error || "no fleet key")}</span>`) +
+    (share === true ? `<span class="tag bad">"Share across devices" is on: sets reach the beacons only about 1 s in 5 s</span>`
+      : share === false ? `<span class="tag read">Share across devices off</span>` : "");
+
+  if (!$("pset").contains(document.activeElement)) {
+    let group = "", html = "";
+    for (const p of P()) {
+      if (p.group !== group) { group = p.group; html += `<tr class="group"><td colspan="7">${esc(group)}</td></tr>`; }
+      const ok = applies(t, p);
+      const a = valueIn(activeValues(t), p), nv = current(t, p);
+      const bad = ok && invalid(p, nv);
+      const c = choices(p);
+      const input = !ok ? `<span class="hint" style="margin:0">no effect on ${t}</span>`
+        : c ? `<select data-k="${p.key}">${Object.entries(c).map(([val, txt]) => `<option value="${val}" ${Number(val) === nv ? "selected" : ""}>${txt}</option>`).join("")}</select>`
+        : `<input type="text" data-k="${p.key}" value="${nv === null || Number.isNaN(nv) ? "" : nv}" placeholder="${rangeDefault(p) ? esc(p.default_text) + " (default)" : ""}" inputmode="numeric" aria-label="${esc(p.label)}"><span class="unit">${esc(p.unit)}</span>`;
+      const both = p.types.length > 1 ? `<input type="checkbox" data-all="${p.key}" ${allTypes[p.key] !== false ? "checked" : ""} aria-label="${esc(p.label)} for all types">` : "";
+      const tags = !ok ? "" : (!isDefault(p, nv) ? '<span class="tag next">≠ default</span> ' : "") + (nv !== a ? '<span class="tag warn">changed</span>' : "");
+      html += `<tr class="${!ok ? "na" : bad ? "invalid" : nv !== a ? "changed" : ""}"><td>${esc(p.label)}</td>
+        <td class="num">${esc(showValue(p, p.default, true))}</td><td class="num">${esc(showValue(p, a, false))}</td>
+        <td>${input}</td><td class="hint" style="margin:0">${c ? "" : `${p.min}–${p.max} ${esc(p.unit)}`}${bad ? ' <b style="color:var(--bad)">out of range</b>' : ""}</td>
+        <td>${both}</td><td>${tags}</td></tr>`;
+    }
+    $("pset").innerHTML = html;
+    $("pset").querySelectorAll("[data-k]").forEach((el) => el.onchange = () => {
+      const p = P().find((x) => x.key === el.dataset.k);
+      setEdit(p, el.value.trim() === "" ? (rangeDefault(p) ? null : NaN) : Number(el.value));
+      el.blur();
+      renderSet();
+    });
+    $("pset").querySelectorAll("[data-all]").forEach((el) => el.onchange = () => { allTypes[el.dataset.all] = el.checked; });
+  }
+
+  const counts = TYPES.map((x) => [x, Object.keys(newSet(x)).length]);
+  const over = counts.filter(([, n]) => n > ctrl.max_parameters);
+  const n = Object.keys(newSet(t)).length;
+  $("ccount").textContent = counts.map(([x, m]) => `${x}: ${m} of ${ctrl.max_parameters}`).join(" · ") + " parameters differ from the defaults";
+  $("ccount").className = "count" + (over.length ? " bad" : "");
+  $("cwarn").innerHTML = over.length ? `<div class="warnbox">Too many parameters: ${over.map(([x, m]) => `${x} has ${m}`).join(", ")} different from the defaults; one advertisement holds ${ctrl.max_parameters}. Set some back to their default to send.</div>` : "";
+  const changed = TYPES.filter((x) => typeChanged(x));
+  const anyBad = TYPES.some((x) => badInType(x));
+  const send = $("csend");
+  send.disabled = !k.ok || over.length > 0 || anyBad || (!changed.length && (ctrl.sending || !TYPES.some((x) => ctrl.types[x].active)));
+  send.textContent = changed.length ? "Send " + changed.map((x) => `${x} as version ${ctrl.types[x].next}`).join(", ")
+    : ctrl.sending ? "Sending" : "Send again";
+  $("cdiscard").disabled = !TYPES.some((x) => Object.keys(edits[x]).length);
+  $("cstop").disabled = !ctrl.sending;
+  $("sendline").innerHTML = (ctrl.sending ? "Sending until Stop. " : "Not sending. ") + TYPES.map((x) => {
+    const i = ctrl.types[x];
+    if (!i.active) return `${x}: no set`;
+    const air = !ctrl.sending ? "" : i.on_air ? " · on the air" : i.behind.length ? " · waiting for its turn" : " · idle, every beacon current";
+    return `${x} version ${i.active.version}: ${i.current} of ${i.beacons} beacons on it${air}`;
+  }).join(" · ") + (ctrl.publisher_error ? ` · <b style="color:var(--bad)">${esc(ctrl.publisher_error)}</b>` : "");
+}
+
+function renderControlBeacons() {
+  const text = $("cf-text").value.trim().toLowerCase();
+  const act = (b) => (ctrl.types[b.type] && ctrl.types[b.type].active ? ctrl.types[b.type].active.version : null);
+  const state = (b) => b.deactivated ? ["skip", "deactivated"] : act(b) === null ? ["skip", "no set for the type"]
+    : b.version === act(b) ? ["read", "on the active version"]
+    : b.rssi === null ? ["skip", "not in range, older version"] : ["warn", "older version, waiting"];
+  const rows = ctrl.beacons.filter((b) =>
+    ((b.type === "DSA" && $("cf-dsa").checked) || (b.type === "DSL" && $("cf-dsl").checked) || (b.type !== "DSA" && b.type !== "DSL")) &&
+    (!$("cf-old").checked || b.version !== act(b)) && (!$("cf-range").checked || b.rssi !== null) &&
+    (!$("cf-deact").checked || !b.deactivated) &&
+    (!text || `${b.id} ${b.type} v${b.version} ${state(b)[1]}`.toLowerCase().includes(text)));
+  const cols = [
+    {label: "ID", num: true, get: (b) => b.id},
+    {label: "Type", get: (b) => b.type},
+    {label: "Version", num: true, get: (b) => b.version ?? "", show: (b) => b.version === null ? "" :
+      `<span class="tag ${b.version === act(b) ? "read" : "warn"}">v${b.version}${b.version === 0 ? " (defaults)" : ""}</span>`},
+    {label: "RSSI now", num: true, get: (b) => b.rssi ?? "", show: (b) => b.rssi === null ? "" : `${b.rssi} dBm`},
+    {label: "Last seen", get: (b) => b.last_seen},
+    {label: "State", get: (b) => state(b)[1], show: (b) => `<span class="tag ${state(b)[0]}">${state(b)[1]}</span>`},
+  ];
+  const sorted = sortable($("ctable"), cols, rows, "control", 0);
+  $("ctable").querySelector("tbody").innerHTML = sorted.map((b) => "<tr>" + cols.map((c) =>
+    `<td class="${c.num ? "num" : ""}">${c.show ? c.show(b) : esc(c.get(b))}</td>`).join("") + "</tr>").join("")
+    || `<tr><td colspan="${cols.length}" class="empty">No beacon.</td></tr>`;
+  const inRange = ctrl.beacons.filter((b) => b.rssi !== null).length;
+  $("cbeacon-sub").textContent = `${rows.length} of ${ctrl.beacons.length} recorded · ${inRange} in range`;
+}
+["cf-text", "cf-dsa", "cf-dsl", "cf-old", "cf-range", "cf-deact"].forEach((id) =>
+  $(id).addEventListener("input", () => ctrl && renderControlBeacons()));
+
+function renderHistory() {
+  const byKey = Object.fromEntries(P().map((p) => [p.key, p]));
+  $("chist").innerHTML = ctrl.history.map((h) => {
+    const isActive = ctrl.types[h.type].active && ctrl.types[h.type].active.version === h.version;
+    const lines = Object.entries(h.changed).map(([key, [before, after]]) => {
+      const p = byKey[key];
+      if (!p) return `<li>${esc(key)}: ${esc(before)} → <b>${esc(after)}</b></li>`;
+      return `<li>${esc(p.label)}: ${esc(showValue(p, before ?? p.default, before === null))} → <b>${esc(showValue(p, after ?? p.default, after === null))}</b></li>`;
+    }).join("");
+    return `<li><div class="top"><span class="v">${esc(h.type)} version ${h.version}</span><time>${esc(h.time)}</time>
+      ${isActive ? '<span class="tag read">active</span>' : `<button class="btn" data-t="${h.type}" data-v="${h.version}">Load into editor</button>`}</div>
+      <ul>${lines || "<li>no change</li>"}</ul></li>`;
+  }).join("") || `<li class="empty">No set sent yet.</li>`;
+  $("chist").querySelectorAll("button[data-v]").forEach((b) => b.onclick = () => {
+    const h = ctrl.history.find((x) => x.type === b.dataset.t && x.version === Number(b.dataset.v));
+    ctype = h.type;
+    edits[ctype] = {};
+    for (const p of P()) {
+      const v = valueIn(h.values, p);
+      if (v !== valueIn(activeValues(ctype), p)) edits[ctype][p.key] = v;
+    }
+    renderSet();
+    window.scrollTo({top: 0, behavior: "smooth"});
+  });
+}
+
+function renderControl() {
+  if (!ctrl) return;
+  $("sendpill").hidden = !ctrl.sending;
+  $("sendpill").textContent = ctrl.on_air ? `Sending ${ctrl.on_air} v${ctrl.types[ctrl.on_air].active.version}` : "Sending · idle";
+  if ($("view-control").hidden) return;
+  renderSet();
+  renderControlBeacons();
+  renderHistory();
+}
+
+async function controlPost(path, body) {
+  try { ctrl = await api(path, body); renderControl(); return true; }
+  catch (e) { showAlert(e.message); return false; }
+}
+$("cdiscard").onclick = () => { for (const t of TYPES) edits[t] = {}; renderSet(); };
+$("cstop").onclick = () => controlPost("/api/control/stop", {});
+$("csend").onclick = async () => {
+  const sets = Object.fromEntries(TYPES.map((t) => [t, newSet(t)]));
+  if (await controlPost("/api/control/send", {sets})) { for (const t of TYPES) edits[t] = {}; renderSet(); }
+};
+async function pollControl() {
+  try { ctrl = await api("/api/control"); renderControl(); } catch (e) { /* shown by pollStatus */ }
+}
 
 // ---- tabs and polling --------------------------------------------------------
 function showTab(name) {
-  for (const t of ["readout", "beacons"]) {
+  for (const t of ["readout", "beacons", "control"]) {
     $("tab-" + t).setAttribute("aria-selected", String(t === name));
     $("view-" + t).hidden = t !== name;
   }
   if (name === "beacons") pollBeacons();
+  if (name === "control") pollControl();
 }
 $("tab-readout").onclick = () => { history.replaceState(null, "", "#"); showTab("readout"); };
 $("tab-beacons").onclick = () => { history.replaceState(null, "", "#beacons"); showTab("beacons"); };
+$("tab-control").onclick = () => { history.replaceState(null, "", "#control"); showTab("control"); };
 if (location.hash === "#beacons") showTab("beacons");
+if (location.hash === "#control") showTab("control");
 
 async function pollStatus() {
   try { snap = await api("/api/status"); render(); }
@@ -413,6 +702,9 @@ async function pollBeacons() {
 pollStatus();
 setInterval(pollStatus, 1000);
 setInterval(() => { if (!$("view-beacons").hidden) pollBeacons(); }, 5000);
+pollControl();
+setInterval(() => { if (!$("view-control").hidden) pollControl(); }, 1000);
+setInterval(() => { if ($("view-control").hidden) pollControl(); }, 5000);  // header pill
 </script>
 </body>
 </html>

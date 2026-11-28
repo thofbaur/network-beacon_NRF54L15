@@ -43,6 +43,7 @@ typedef void bt_le_scan_cb_t(const bt_addr_le_t *addr, int8_t rssi,
 
 #define BT_LE_SCAN_TYPE_PASSIVE 0x00
 #define BT_LE_SCAN_TYPE_ACTIVE 0x01
+#define BT_LE_SCAN_OPT_NONE 0
 #define BT_LE_SCAN_OPT_FILTER_DUPLICATE BIT(0)
 #define BT_LE_SCAN_OPT_FILTER_ACCEPT_LIST BIT(1)
 

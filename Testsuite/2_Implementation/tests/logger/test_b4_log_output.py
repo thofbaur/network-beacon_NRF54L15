@@ -77,6 +77,14 @@ def test_b4_lines_are_flushed_per_message(log, tmp_path):
     out.close()
 
 
+def test_b4_missing_output_folder_is_created(log, tmp_path):
+    out = log.LogOutput(tmp_path / "new" / "day")
+    out.open()
+    write_transfer(log, out)
+    out.close()
+    assert len(out.path.read_text(encoding="utf-8").splitlines()) == 5
+
+
 def test_b4_write_without_open_raises(log, tmp_path):
     out = log.LogOutput(tmp_path)
     msg = next(iter(log.MessageParser().feed(frames.raw_frame(1, frames.connect_status(0)))))

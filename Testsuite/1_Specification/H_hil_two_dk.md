@@ -5,69 +5,63 @@ Requirements for all H tests: DK A and DK B over USB, `0_Environment/boards.toml
 with DK B's VCOM port, J-Link + `pylink-square`, nRF Connect SDK toolchain,
 `pyserial`; most also the computer's Bluetooth adapter. DK A runs the hil
 beacon build (500 synthetic contacts, RTT console) and is reset before each
-test. DK B is reprogrammed per test:
+test. Parameter sets come from the laptop's own Bluetooth (Release 2.0,
+Q10; `2_Implementation/hil/laptop.py`: the station's encoder and WinRT
+publisher, the test key; each set is the next version after the one DK A
+advertises, and waits for `Parameter set accepted`; Windows only). DK B is
+reprogrammed per test:
 
 | DK B role | Image | Input signal DK B produces |
 |---|---|---|
-| Commander | `Network_Control_nrf54` + `2_Implementation/configs/control_uart_commands.conf` (**prerequisite**) | `"DSZ"` command advertisements, manufacturer data `[target, param, HI(value), LO(value)]`, for a given duration |
 | Beacon partner | `Network_Beacon_nrf54` release config (ID from `boards.toml`, e.g. 253), or + `2_Implementation/configs/beacon_as_location_tag.conf` (name `DSL`) | Contact advertisements `DSA`/`DSL` with manufacturer `[id, status, status]` every 90–120 ms |
 | Base | `Network_Base_nrf54` + `2_Implementation/configs/base_hil.conf`, `CONFIG_DSA_TARGET_BEACON_ID` = DK A | Connection, `"st"`, acks to DK A; raw frames on its UART |
 | Scanner | `Scan_New_Tags` | Passive scan; `Device,<name>,<addr>` lines on its UART |
 
-#### Commander UART protocol (required from the Control firmware addition)
-
-Input line on DK B's VCOM, 115200 baud:
-`CMD <target> <param> <value> [<duration_ms>]\n` (decimal or `0x` hex).
-Control advertises `"DSZ"` with manufacturer data `[target, param, HI(value),
-LO(value)]` for `duration_ms` (default 3000) using the same code path as the
-button-triggered table, then answers `OK` (or `ERR <reason>`).
-
-Parameter values used below (from `shared/common_include.h`): `0x21`
-LED active, `0x22` LED interval, `0x64` RSSI network, `0x65` RSSI location,
-`0x6C` network reset, `0x6D` tracking active, `0x87` eco scan period,
-`0x8C` radio reset, `0x8D` radio active, `0xA2` motion inactivity timeout.
+The Control DK and its UART commander are retired (2026-11-28, Q10).
 
 ---
 
-### H1 – Every command applied, invalid values rejected
+### H1 – Every parameter applied, invalid values rejected
 
 | | |
 |---|---|
-| Requirements | **Prerequisite:** Commander option; DK A RTT (hil.conf) |
-| Implementation | `test_h1_command_applied_and_invalid_rejected[<param>]`, `test_h1_broadcast_and_foreign_target`, `test_h1_parameters_persist_across_reset` |
+| Requirements | Laptop sender (Windows); DK A RTT (hil.conf) |
+| Implementation | `test_h1_parameter_applied_and_invalid_rejected[<param>]`, `test_h1_parameters_persist_across_reset` |
 
-| Case | Input (Commander lines; target = DK A's ID unless stated) | Expected result on DK A |
+| Case | Input (parameter sets from the laptop) | Expected result on DK A |
 |---|---|---|
-| `0x21` LED active | `CMD a 0x21 1`; then `CMD a 0x21 2` | RTT `Status LED enabled`; then `Rejecting`. |
-| `0x22` LED interval | `CMD a 0x22 5`; then `… 0` | `Status LED interval set to 5 s`; then `Rejecting`. |
-| `0x64` RSSI network | `CMD a 0x64 70`; then `… 256` | `Network RSSI threshold set to -70 dBm`; then `Rejecting`. |
-| `0x65` RSSI location | `CMD a 0x65 90`; then `… 300` | `Location RSSI threshold set to -90 dBm`; then `Rejecting`. |
-| `0x6D` tracking | `CMD a 0x6D 0`; then `… 2` | `Network contact tracking disabled`; then `Rejecting`. |
-| `0xA2` motion timeout | `CMD a 0xA2 60`; then `… 0` | `Inactivity timeout set to 60 s`; then `Rejecting`. |
-| broadcast / foreign target | `CMD 255 0x64 71`; `CMD a+1 0x64 72` | `… -71 dBm`; then `Ignoring command for target`. |
-| persistence | `CMD a 0x64 66`; J-Link reset of DK A; `CMD a 0x6C 0` | `-66 dBm`; after reset no `No stored network parameters`; `Network parameters reset`. |
+| `P_MAIN_LED_ACTIVE` | Set `0x21 = 1`; then a set signed with `0x21 = 2` | RTT `Status LED enabled`; then the set is accepted and the value `Rejecting`. |
+| `P_MAIN_LED_INTERVAL_S` | `0x22 = 5`; then `0` | `Status LED interval set to 5 s`; then `Rejecting`. |
+| `P_RSSI_NETWORK` | `0x64 = 70`; then `256` | `Network RSSI threshold set to -70 dBm`; then `Rejecting`. |
+| `P_RSSI_LOCATION` | `0x65 = 90`; then `300` | `Location RSSI threshold set to -90 dBm`; then `Rejecting`. |
+| `P_TRACKING_ACTIVE` | `0x6D = 0`; then `2` | `Network contact tracking disabled`; then `Rejecting`. |
+| `P_MOTION_INACTIVITY_TIMEOUT_S` | `0xA2 = 60`; then `0` | `Inactivity timeout set to 60 s`; then `Rejecting`. |
+| persistence | `0x64 = 66`; J-Link reset of DK A; an empty set | `-66 dBm`; after reset no `No stored network parameters`; `Network parameters reset`. |
+
+Each case ends with an empty set (every parameter back to its default). The
+invalid values are signed by the test itself: the station refuses them.
 
 ### H2 – Manual eco mode round trip
 
 | | |
 |---|---|
-| Requirements | **Prerequisite:** Commander; Bluetooth adapter |
-| Input | `CMD a 0x87 10` (burst period 10 s); `CMD a 0x8D 0` (eco); wait 5 s; `CMD a 0x8D 1 15000` (advertised for 15 s); BLE readout from the computer; `CMD a 0x8C 0` (cleanup) |
+| Requirements | Laptop sender; Bluetooth adapter |
+| Input | Set `0x87 = 10, 0x8D = 0` (eco, burst period 10 s); wait 5 s; set `0x87 = 10` (high activity again: the default); BLE readout from the computer; an empty set |
 | Implementation | `test_h2_manual_eco_mode_round_trip` |
-| Expected result | RTT `Command parameter 0x8d value 1` within 5 s; readout contains exactly 1 eco session with 0 < leave − enter < 120 s (finding 4). Not run yet (Q7); checked once 2026-11-22 with a one-off Control build aimed at DK A (`3_Results/2026-11-22_B3_leave_eco_by_command_…`). |
+| Expected result | The second set is accepted within 60 s (a scan burst every 10 s); the readout contains exactly 1 eco session with 0 < leave − enter < 120 s (finding 4). |
 
 ### H3 – Contact detection with a partner beacon
 
 | Case | Input | Expected result |
 |---|---|---|
 | `test_h3_contacts_with_partner_recorded` | DK B = beacon partner at ~1 m; drain DK A (readout); wait 30 s; readout | ≥ 1 contact with ID2 = DK B, RSSI −100…−10 dBm. |
-| `test_h3_thresholds_and_tracking` | DK B = Commander: `CMD a 0x64 0`; DK B = partner; drain; wait 30 s; readout; DK B = Commander: `CMD a 0x6C 0` | No contact with DK B. |
+| `test_h3_thresholds_and_tracking` | DK B = partner; set `0x64 = 0` from the laptop; drain; wait 30 s; readout; an empty set | No contact with DK B. |
 
 ### H4 – Location tag uses the location threshold
 
 | | |
 |---|---|
-| Input | DK B = Commander: `CMD a 0x64 0`, `CMD a 0x65 255`; DK B = partner advertising as `DSL`; drain; wait 30 s; readout; Commander: `CMD a 0x6C 0` |
+| Input | Set `0x64 = 0, 0x65 = 255` from the laptop; DK B = partner advertising as `DSL`; drain; wait 30 s; readout; an empty set |
 | Implementation | `test_h4_location_tag_uses_location_threshold` |
 | Expected result | Contacts with ID2 = DK B are recorded. |
 

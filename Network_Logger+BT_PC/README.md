@@ -18,8 +18,10 @@ fixes B8).
   a beacon is never read on two links at once.
 - `Last_Beacon_State.log` (next to the log) keeps one line per beacon: the
   last readout (time, result, self-reports, eco sessions, voltage, uptime)
-  and the last advertisement (battery, status, RSSI, data level). It is
-  read at start and rewritten after every readout (Release 2.0, Q15).
+  and the last advertisement (battery, status, RSSI, data level, the
+  version of the parameter set it runs), and whether the operator marked
+  it deactivated (time of the mark). It is read at start and rewritten
+  after every readout (Release 2.0, Q15).
 
 ## Setup
 
@@ -42,9 +44,50 @@ DSA / DSL and which beacons: every one, only listed IDs (`48, 52, 130-135`),
 or the one read out longest ago first (reads until stopped). It shows the
 running readouts, every beacon in range with the reason why it is or is not
 read, the finished readouts, and `Last_Beacon_State.log` as a sortable,
-filterable table (tab *Beacon states*). Settings apply from the next pick.
+filterable table (tab *Beacon states*). There each beacon can be marked
+*deactivated* (lost or retired; asks for confirmation) and activated again;
+deactivated beacons are hidden by default (filter *Hide deactivated*), and
+one heard again is shown as *deactivated, heard again*. The mark does not
+change the readout: a deactivated beacon that is heard is still read out.
+Settings apply from the next pick.
 The page is served on 127.0.0.1 only and needs no extra package. Ctrl+C in
 the console ends the station.
+
+### Control: parameter sets for the beacons (Release 2.0, Q10)
+
+The tab *Control* sends settings to the beacons over the laptop's own
+Bluetooth (`dsa_command.py`). A **parameter set** is the complete
+configuration of one beacon type (DSA or DSL): every parameter not in it
+has its firmware default. Each set gets a version per type (1-255); a beacon
+takes only a higher version, resets to its defaults, applies the set and
+advertises the version it runs.
+
+- The editor lists every parameter, grouped (Main, Network, Radio, Motion),
+  with its default, its value in the active set and a field for the new
+  value. *All types* (on by default) puts a change into the set of every
+  type. Parameters without effect on a type are greyed out.
+- At most 6 parameters may differ from the defaults per type (one
+  advertisement); above that Send is disabled with a warning.
+- *Send* gives a changed set the next version; the same set sent again
+  keeps its version. Sending runs until *Stop sending*: the laptop sends a
+  type's set only while a beacon of that type is not on it (beacons
+  marked deactivated do not count) and rotates between the types that
+  still need theirs. Nothing is sent by itself, and a restart does not
+  resume sending.
+- *Beacons* lists every recorded beacon with the version it advertises and
+  its RSSI now; *History* every version with its changes (`Commands.log`
+  next to the readout log).
+
+The sets are signed with the fleet key (32 hex digits, the same as in the
+beacons' `fleet_key.conf`): `--key-file`, default
+`%APPDATA%\DSA\fleet_key.hex`. The page shows its fingerprint; the beacon
+prints the same at boot. Without the key file only the history and the
+beacons are shown.
+
+Windows' "Share across devices" (Settings > System > Nearby sharing /
+Share across devices) must be off: otherwise Windows' own advertisement
+takes most of the single advertising slot and a set reaches the beacons
+only about 1 s in 5 s. The page shows the setting.
 
 ## Command line
 
@@ -68,5 +111,5 @@ disk. The console prints one summary line per readout, for example
 
 ## Tests
 
-`Testsuite`: B7 (without hardware; station, state file, GUI controller and HTTP API), A1 (constants against the Base
-firmware), G16 and G17 (with DK A).
+`Testsuite`: B7 (without hardware; station, state file, GUI controller, Control part and HTTP API), D4 (parameter
+sets against the beacon), A1 (constants against the Base firmware), G16 and G17 (with DK A).

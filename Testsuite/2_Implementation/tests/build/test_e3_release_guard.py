@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import firmware
-from repo import BASE, BEACON, PREREQ, read_text
+from repo import BASE, BEACON, PREREQ, git, read_text
 
 RELEASE_CONF_FILES = ["prj.conf", "dsa.conf", "dsa_runtime.conf"]
 FORBIDDEN_Y = [
@@ -62,7 +62,25 @@ def test_e3_release_build_does_not_pull_dev_conf():
     cmake = read_text(BEACON / "CMakeLists.txt")
     appended = re.findall(r'"\$\{CMAKE_CURRENT_SOURCE_DIR\}/([\w.]+\.conf)"', cmake)
     assert "dsa_dev.conf" not in appended, "CMakeLists.txt adds dsa_dev.conf to every build"
-    assert set(appended) <= {"dsa.conf", "dsa_runtime.conf"}, appended
+    assert set(appended) <= {"dsa.conf", "dsa_runtime.conf", "fleet_key.conf"}, appended
+
+
+def test_e3_build_without_fleet_key_fails():
+    """Q10: CMakeLists.txt stops a build whose CONFIG_DSA_FLEET_KEY is not
+    32 hex digits (the Kconfig default is empty)."""
+    cmake = read_text(BEACON / "CMakeLists.txt")
+    assert re.search(r"if\(NOT CONFIG_DSA_FLEET_KEY MATCHES", cmake)
+    assert "FATAL_ERROR" in cmake.split("CONFIG_DSA_FLEET_KEY MATCHES", 1)[1].split("endif()", 1)[0]
+    kconfig = read_text(BEACON / "Kconfig")
+    assert re.search(r'config DSA_FLEET_KEY\s+string[^\n]*\n\s+default ""', kconfig)
+    for name in RELEASE_CONF_FILES:
+        assert "CONFIG_DSA_FLEET_KEY" not in read_text(BEACON / name), f"a key in the committed {name}"
+
+
+def test_e3_production_key_is_not_committed():
+    ignored = git("check-ignore", "Network_Beacon_nrf54/fleet_key.conf").strip()
+    assert ignored == "Network_Beacon_nrf54/fleet_key.conf"
+    assert "fleet_key.conf" not in git("ls-files", "Network_Beacon_nrf54").split()
 
 
 def test_e3_no_forced_device_id_in_release_conf():
@@ -79,6 +97,7 @@ def test_e3_base_release_conf_files_do_not_autostart():
 
 def test_e3_release_build_config(pytestconfig):
     build_dir = pytestconfig.getoption("--release-build-dir")
+    production = bool(build_dir)
     if not build_dir:
         if not pytestconfig.getoption("--run-builds"):
             pytest.skip("pass --release-build-dir <dir> or --run-builds to inspect a release build's .config")
@@ -90,6 +109,14 @@ def test_e3_release_build_config(pytestconfig):
     assert not enabled, f"release build enables {enabled}"
     assert values.get("CONFIG_DSA_DEV_FORCE_ID") in (None, "n")
     assert values.get("CONFIG_BT_DEVICE_NAME") == '"DSA"'
+    key = values.get("CONFIG_DSA_FLEET_KEY", '""').strip('"')
+    assert re.fullmatch(r"[0-9A-Fa-f]{32}", key), "release build without a fleet key"
+    if production:
+        # A real release build (--release-build-dir) must not carry the
+        # public test key; the suite's own release build (--run-builds) has
+        # to, it has no production key.
+        test_key = read_text(firmware.TEST_KEY_HEX).strip().lower()
+        assert key.lower() != test_key, "release build carries the public test key"
 
 
 def test_e3_firmware_version_is_embedded():

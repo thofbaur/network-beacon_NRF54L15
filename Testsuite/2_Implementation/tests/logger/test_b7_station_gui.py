@@ -36,8 +36,8 @@ def adv(name="DSA", beacon_id=48, radio=0x00, network=0x05, rssi=-60):
     return SimpleNamespace(local_name=name, manufacturer_data=mfg(beacon_id, radio, network), rssi=rssi)
 
 
-def advert(st, beacon_id=48, radio=0x20, network=0x15, name="DSA", rssi=-60):
-    return st.Advert(name, beacon_id, radio, network, rssi, beacon_id)
+def advert(st, beacon_id=48, radio=0x20, network=0x15, name="DSA", rssi=-60, version=None):
+    return st.Advert(name, beacon_id, radio, network, rssi, beacon_id, version)
 
 
 def tcv_transfer(beacon_id, batches=3, per_batch=10, uptime=86_400, voltage=2_800):
@@ -207,17 +207,17 @@ def test_b7_state_readout_is_written_at_once_with_all_columns(st, tmp_path):
     store = st.BeaconStateStore(tmp_path, clock=clock)
     result = st.ReadoutResult(48, contacts=30, self_reports=2, eco_sessions=1, finished=True, uptime_s=86_400,
                               voltage_mv=2_800)
-    store.record_readout(advert(st, 48, radio=0x24, network=0x13, rssi=-71), result)
+    store.record_readout(advert(st, 48, radio=0x24, network=0x13, rssi=-71, version=4), result)
     lines = store.path.read_text(encoding="utf-8").splitlines()
     assert lines[0].startswith("# Last_Beacon_State.log") and lines[1].startswith("# updated ")
     assert lines[2] == ("id;type;last_readout;result;self_reports;eco_sessions;voltage_mv;battery;status_byte;"
-                        "status;uptime_s;last_seen;rssi;level")
+                        "status;uptime_s;last_seen;rssi;level;param_version;deactivated")
     row = dict(zip(lines[2].split(";"), lines[3].split(";")))
     stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(clock.t))
     assert row == {"id": "48", "type": "DSA", "last_readout": stamp, "result": "finished", "self_reports": "2",
                    "eco_sessions": "1", "voltage_mv": "2800", "battery": "low", "status_byte": "0x24",
                    "status": "storage full,motion unavailable", "uptime_s": "86400", "last_seen": stamp,
-                   "rssi": "-71", "level": "3"}
+                   "rssi": "-71", "level": "3", "param_version": "4", "deactivated": ""}
     assert not list(tmp_path.glob("*.tmp")), "temporary file left behind"
 
 
@@ -267,6 +267,47 @@ def test_b7_state_is_read_at_start(st, tmp_path):
     assert again.rows == store.rows
 
 
+def test_b7_state_file_without_the_deactivated_column_loads_as_all_active(st, tmp_path):
+    """A file of the station before the column: every beacon active; written
+    back with the column."""
+    (tmp_path / "Last_Beacon_State.log").write_text(
+        "id;type;last_readout;result;self_reports;eco_sessions;voltage_mv;battery;status_byte;status;uptime_s;"
+        "last_seen;rssi;level\n7;DSA;2026-11-20 10:00:00;finished;0;0;2900;ok;0x00;-;100;2026-11-20 10:00:00;-60;1\n",
+        encoding="utf-8")
+    store = st.BeaconStateStore(tmp_path)
+    store.load()
+    assert store.rows[7]["deactivated"] == "" and store.rows[7]["voltage_mv"] == "2900"
+    store.write()
+    assert store.path.read_text(encoding="utf-8").splitlines()[2].endswith(";level;param_version;deactivated")
+
+
+def test_b7_state_deactivated_mark(st, tmp_path):
+    """Set and cleared only by set_deactivated, written at once, kept by
+    advertisements and readouts and across a restart."""
+    clock = Clock()
+    store = st.BeaconStateStore(tmp_path, clock=clock)
+    store.record_readout(advert(st, 5), st.ReadoutResult(5, finished=True))
+    with pytest.raises(KeyError):
+        store.set_deactivated(6, True)
+    clock.t += 60
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(clock.t))
+    assert store.set_deactivated(5, True) is True
+    assert store.set_deactivated(5, True) is False, "already deactivated: the first time stays"
+    assert f";{stamp}\n" in store.path.read_text(encoding="utf-8"), "written at once"
+    clock.t += 3600
+    store.record_advert(advert(st, 5))
+    store.record_readout(advert(st, 5), st.ReadoutResult(5, finished=True))
+    store.record_failure(advert(st, 5))
+    assert store.rows[5]["deactivated"] == stamp
+    again = st.BeaconStateStore(tmp_path)
+    again.load()
+    assert again.rows[5]["deactivated"] == stamp
+    assert again.set_deactivated(5, False) is True and again.rows[5]["deactivated"] == ""
+    third = st.BeaconStateStore(tmp_path)
+    third.load()
+    assert third.rows[5]["deactivated"] == ""
+
+
 def test_b7_state_write_failure_does_not_stop_the_readout(st, tmp_path):
     (tmp_path / "blocked").write_text("a file, not a folder", encoding="utf-8")
     store = st.BeaconStateStore(tmp_path / "blocked")
@@ -302,6 +343,28 @@ def test_b7_station_cli_loop_writes_the_state_file(st, tmp_path):
 
 
 # --- StationController -----------------------------------------------------
+
+def test_b7_controller_reads_a_deactivated_beacon(st, gui, tmp_path):
+    """The mark is for the operator and the Control part; the readout
+    still reads a deactivated beacon that is heard, so no data is lost."""
+    lab = Lab(st, gui, tmp_path)
+    lab.state.record_readout(advert(st, 1), st.ReadoutResult(1, finished=True))
+
+    async def scenario():
+        lab.ctl.deactivate({"id": 1, "deactivated": True})
+        assert "ID 1: deactivated" in lab.ctl.snapshot()["finished"][0][1]
+        for bad in ({"id": "1", "deactivated": True}, {"id": 1, "deactivated": 1}, {"id": 1},
+                    {"id": 1, "deactivated": True, "x": 0}):
+            with pytest.raises(ValueError):
+                lab.ctl.deactivate(bad)
+        lab.ctl.start()
+        lab.hear(adv(beacon_id=1))
+        await until(lambda: lab.order == [1])
+        await until(lambda: not lab.ctl.active)
+        assert lab.state.rows[1]["deactivated"] and lab.state.rows[1]["result"] == "finished"
+
+    run(lab, scenario)
+
 
 def test_b7_controller_settings_are_checked(gui):
     s = gui.Settings()
@@ -546,6 +609,16 @@ def test_b7_http_api(st, gui, tmp_path):
             status, body = await request(port, "GET", "/api/beacons")
             data = json.loads(body)
             assert data["columns"][0] == "id" and data["rows"][0][0] == "7"
+            status, body = await request(port, "POST", "/api/beacons/deactivate", {"id": 7, "deactivated": True}, POST)
+            data = json.loads(body)
+            col = data["columns"].index("deactivated")
+            assert status == 200 and data["rows"][0][col] and lab.state.rows[7]["deactivated"]
+            status, body = await request(port, "POST", "/api/beacons/deactivate", {"id": 7, "deactivated": False}, POST)
+            assert status == 200 and json.loads(body)["rows"][0][col] == ""
+            status, _ = await request(port, "POST", "/api/beacons/deactivate", {"id": 7, "deactivated": "yes"}, POST)
+            assert status == 400
+            status, _ = await request(port, "POST", "/api/beacons/deactivate", {"id": 99, "deactivated": True}, POST)
+            assert status == 404
             status, _ = await request(port, "GET", "/nothing")
             assert status == 404
         finally:
@@ -560,6 +633,7 @@ def test_b7_http_api(st, gui, tmp_path):
     ("POST", "/api/start", POST | {"Host": "evil.example:8154"}, 403),  # DNS rebinding
     ("GET", "/api/status", {"Host": "evil.example"}, 403),
     ("PUT", "/api/start", POST, 405),
+    ("POST", "/api/beacons/deactivate", {"Content-Type": "text/plain"}, 403),
 ])
 def test_b7_http_refuses_foreign_requests(st, gui, tmp_path, method, path, headers, expected):
     lab = Lab(st, gui, tmp_path)
@@ -595,7 +669,7 @@ def test_b7_http_listens_on_localhost_only(st, gui, tmp_path):
 def test_b7_page_uses_only_the_api_routes(gui):
     """The page talks to the station through the routes the server has."""
     page = gui.PAGE.read_text(encoding="utf-8")
-    for route in ("/api/status", "/api/beacons", "/api/start", "/api/stop", "/api/settings"):
+    for route in ("/api/status", "/api/beacons", "/api/start", "/api/stop", "/api/settings", "/api/beacons/deactivate"):
         assert f'"{route}"' in page
     assert "X-DSA-Station" in page
     assert "http://" not in page and "https://" not in page, "the page loads nothing from outside"

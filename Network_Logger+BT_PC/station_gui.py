@@ -44,7 +44,8 @@ from typing import Any, Callable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import dsa_station as ds  # noqa: E402 - path set above
+import dsa_command as dc  # noqa: E402 - path set above
+import dsa_station as ds  # noqa: E402
 
 DEFAULT_PORT = 8154
 COLLECT_S = 1.0  # advertisements collected after Start before the first pick
@@ -134,6 +135,9 @@ class StationController:
         self.scanner_error: Optional[str] = None
         self.started_at: Optional[float] = None
         self._closed = asyncio.Event()
+        # Parameter sets (Q10, page Control); shares the scan and the beacon
+        # states. Set by main(); None in tests of the readout alone.
+        self.command: Optional[dc.CommandController] = None
 
     # ---- control --------------------------------------------------------
     def start(self) -> None:
@@ -161,6 +165,8 @@ class StationController:
         tasks = [a.task for a in self.active.values() if a.task is not None]
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if self.command is not None:
+            self.command.close()  # stops advertising; not resumed at the next start
         self.state.flush()
 
     # ---- decisions ------------------------------------------------------
@@ -264,6 +270,8 @@ class StationController:
                     self.scanner_error = None
                     while not self._closed.is_set():
                         self.dispatch()
+                        if self.command is not None:
+                            self.command.tick()
                         try:
                             await asyncio.wait_for(self._closed.wait(), self.tick_s)
                         except asyncio.TimeoutError:
@@ -315,6 +323,43 @@ class StationController:
                      "contacts_last_10_min": sum(c for _t, c in self.done)},
         }
 
+    def beacon_views(self) -> list[dc.BeaconView]:
+        """Every recorded beacon, for the Control part (Q10)."""
+        views = []
+        for beacon_id, row in self.state.rows.items():
+            version = row.get("param_version", "")
+            views.append(dc.BeaconView(beacon_id, row.get("type", ""), int(version) if version.isdigit() else None,
+                                       bool(row.get("deactivated"))))
+        return views
+
+    def control(self) -> dict[str, Any]:
+        """The Control page: the command state and every recorded beacon with
+        the version it advertises and its RSSI now (empty if not in range)."""
+        if self.command is None:
+            raise HttpError(404, "no Control part in this station")
+        now = self.clock()
+        in_range = {s.advert.beacon_id: s for s in self.in_range(now)}
+        data = self.command.snapshot()
+        rows = []
+        for beacon_id, row in sorted(self.state.rows.items()):
+            s = in_range.get(beacon_id)
+            version = row.get("param_version", "")
+            rows.append({"id": beacon_id, "type": row.get("type", ""),
+                         "version": int(version) if version.isdigit() else None,
+                         "rssi": s.advert.rssi if s else None, "last_seen": row.get("last_seen", ""),
+                         "deactivated": row.get("deactivated", "")})
+        data["beacons"] = rows
+        return data
+
+    def deactivate(self, data: dict[str, Any]) -> None:
+        """Operator mark on the Beacon states page. The readout ignores it:
+        a deactivated beacon that is heard is still read out."""
+        beacon_id, on = data.get("id"), data.get("deactivated")
+        if type(beacon_id) is not int or type(on) is not bool or set(data) != {"id", "deactivated"}:
+            raise ValueError('body must be {"id": <int>, "deactivated": <bool>}')
+        if self.state.set_deactivated(beacon_id, on):
+            self._note(f"ID {beacon_id}: {'deactivated' if on else 'activated'} on the Beacon states page")
+
     def beacons(self) -> dict[str, Any]:
         return {"columns": list(ds.STATE_COLUMNS),
                 "rows": [[row.get(c, "") for c in ds.STATE_COLUMNS] for _i, row in sorted(self.state.rows.items())]}
@@ -364,6 +409,8 @@ def handle(controller: StationController, method: str, path: str, headers: dict[
             return _json(200, controller.snapshot())
         if path == "/api/beacons":
             return _json(200, controller.beacons())
+        if path == "/api/control":
+            return _json(200, controller.control())
         raise HttpError(404, "not found")
     if method != "POST":
         raise HttpError(405, "GET or POST")
@@ -384,6 +431,29 @@ def handle(controller: StationController, method: str, path: str, headers: dict[
             controller.update(data)
         except (ValueError, TypeError) as exc:
             raise HttpError(400, str(exc)) from None
+    elif path == "/api/beacons/deactivate":
+        try:
+            controller.deactivate(data)
+        except ValueError as exc:
+            raise HttpError(400, str(exc)) from None
+        except KeyError:
+            raise HttpError(404, f"beacon {data['id']} was never recorded") from None
+        return _json(200, controller.beacons())
+    elif path in ("/api/control/send", "/api/control/stop"):
+        command = controller.command
+        if command is None:
+            raise HttpError(404, "no Control part in this station")
+        if path == "/api/control/stop":
+            command.stop()
+        else:
+            sets = data.get("sets")
+            if not isinstance(sets, dict) or not all(isinstance(v, dict) for v in sets.values()):
+                raise HttpError(400, 'body must be {"sets": {"<type>": {"<parameter>": <value>, ...}}}')
+            try:
+                command.send(sets)
+            except ValueError as exc:
+                raise HttpError(400, str(exc)) from None
+        return _json(200, controller.control())
     else:
         raise HttpError(404, "not found")
     return _json(200, controller.snapshot())
@@ -446,7 +516,25 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--parallel", type=int, default=ds.DEFAULT_PARALLEL,
                         choices=range(1, ds.MAX_PARALLEL + 1), metavar=f"1-{ds.MAX_PARALLEL}")
     parser.add_argument("--no-browser", action="store_true", help="Do not open the page in the browser")
+    parser.add_argument("--key-file", type=Path, default=dc.default_key_file(),
+                        help="Fleet key for parameter sets, 32 hex digits (page Control). "
+                             f"Default: {dc.default_key_file()}")
     return parser.parse_args(argv)
+
+
+def make_command(output_dir: Path, key_file: Path, beacons: Callable[[], list[dc.BeaconView]],
+                 publisher: Any = None) -> dc.CommandController:
+    log = dc.CommandLog(output_dir)
+    log.load()
+    key, key_error = None, None
+    try:
+        key = dc.read_key(key_file)
+    except FileNotFoundError:
+        key_error = f"no fleet key at {key_file}: sending is not possible"
+    except (OSError, ValueError) as exc:
+        key_error = f"fleet key not readable: {exc}"
+    return dc.CommandController(log, key, publisher if publisher is not None else dc.default_publisher(),
+                                beacons, key_error=key_error)
 
 
 def main(argv: list[str]) -> int:
@@ -457,6 +545,10 @@ def main(argv: list[str]) -> int:
     state.load()
     print(f"Logging to {output.path}, beacon states in {state.path} ({len(state.rows)} known)")
     controller = StationController(output, state, Settings(level=args.level, parallel=args.parallel))
+    controller.command = make_command(args.output_dir, args.key_file, controller.beacon_views)
+    key = controller.command.snapshot()["key"]
+    print(f"Parameter sets: {controller.command.log.path}, fleet key "
+          f"{key['fingerprint'] or 'missing'}{' (' + key['error'] + ')' if key['error'] else ''}")
     try:
         asyncio.run(run_gui(controller, args.port, not args.no_browser))
     except KeyboardInterrupt:

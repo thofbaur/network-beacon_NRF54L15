@@ -41,7 +41,7 @@ repository, read as they are at test time.
 | | |
 |---|---|
 | What is tested | `Network_Beacon_nrf54/src/radio_ids.c` (`known_device_table`): uniqueness, ID ranges, address validity and the controller accept-list limit. |
-| Inputs | `Network_Beacon_nrf54/src/radio_ids.c` (parsed entries: address type, 6 address bytes, ID), `Network_Beacon_nrf54/prj.conf` (`CONFIG_BT_CTLR_FAL_SIZE`) |
+| Inputs | `Network_Beacon_nrf54/src/radio_ids.c` (parsed entries: address type, 6 address bytes, ID) |
 | Requirements | Python, pytest |
 | Automated | ✅ every commit |
 | Implementation | `2_Implementation/tests/static/test_a2_radio_ids_table.py` |
@@ -54,7 +54,6 @@ repository, read as they are at test time.
 | `test_a2_no_duplicate_ids` | `.id` of every entry | No ID appears twice. |
 | `test_a2_ids_in_fielded_or_development_range` | `.id` of every entry | Every ID in 1–170 or 252–254. |
 | `test_a2_random_addresses_are_static_random` | `val[5]` of every `BT_ADDR_LE_RANDOM` entry | Two MSBs set (`val[5] & 0xC0 == 0xC0`). |
-| `test_a2_table_fits_controller_accept_list` | Number of entries; `CONFIG_BT_CTLR_FAL_SIZE` | Entries ≤ 255. |
 | `test_a2_development_kits_present` | Set of IDs | Contains 252, 253, 254. |
 
 ---

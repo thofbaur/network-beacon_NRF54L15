@@ -23,10 +23,13 @@ Kombitest:
 - Dann flashen. Es sollte u.a. eine Meldung erscheinen "Network Base ready. Press button0 to scan
 - Button0 am DK drücken. in der Konsole sollten die übermittelten Daten erscheinen
 
-# Parameter setzen (Network_Control_nrf54)
-- Für ein weiteres DK den Ordner Network_Control_nrf54 öffnen
-- Build Konfiguration wie beim Basistest (Board Target nrf54l15dk/nrf54l15/cpuapp/ns)
-- In src/main.c im Array mfg_data die gewünschte Parameterzeile einkommentieren und den Wert anpassen (mehrere Zeilen gleichzeitig möglich)
-- Flashen
-- Button 3 am DK startet das Aussenden des Befehls (Name "DSZ"), Button 4 stoppt es wieder
-- WICHTIG: Die Adresse dieses DK muss ebenfalls in radio_ids.c im Tag/Beacon-Code eingetragen sein (wie bei den Tags, s.o.), sonst wird der Befehl von den Tags ignoriert, ohne dass irgendeine Meldung erscheint (Accept-List-Filter beim Scannen)
+# Fleet key (Release 2.0)
+- Every beacon build needs the fleet key: create `Network_Beacon_nrf54/fleet_key.conf` with the line `CONFIG_DSA_FLEET_KEY="<32 hex digits>"` before the first build (never commit it). Without it the build stops. See `Production_HowTo.md`.
+- The same 32 hex digits go into `%APPDATA%\DSA\fleet_key.hex` on the station laptop.
+
+# Setting parameters (Release 2.0)
+- The Control DK (`Network_Control_nrf54`, `DSZ`) is retired; tags from Release 2.0 ignore `DSZ`.
+- Start the laptop station: `python Network_Logger+BT_PC/station_gui.py`, tab *Control*.
+- Check the fleet key fingerprint (shown on the page; an RTT build of the tag prints the same at boot) and that "Share across devices" is off in the Windows settings.
+- Choose the type (DSA or DSL), enter the new values (at most 6 may differ from the defaults), press *Send*. The laptop sends until *Stop sending*; the *Beacons* table shows which tag runs which version.
+- No address needs to be added to `radio_ids.c`: the tags check the set's signature.

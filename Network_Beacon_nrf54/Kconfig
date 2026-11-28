@@ -243,6 +243,21 @@ config DSA_ECO_SCAN_INTERVAL_MS
 
 endmenu
 
+menu "DSA parameter sets"
+
+config DSA_FLEET_KEY
+	string "Fleet key for parameter sets (32 hex digits)"
+	default ""
+	help
+	  128-bit key the laptop station signs parameter sets with
+	  (HMAC-SHA256, Release 2.0 Q10). Never committed: production builds
+	  take it from Network_Beacon_nrf54/fleet_key.conf (git-ignored, added
+	  by CMakeLists.txt when present), the test suite from its own test key
+	  (Testsuite/2_Implementation/configs/test_fleet_key.conf). The build
+	  fails without a key.
+
+endmenu
+
 menu "DSA NUS transport"
 
 config DSA_NUS_IDLE_TIMEOUT_MS

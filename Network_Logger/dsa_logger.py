@@ -409,6 +409,9 @@ class LogOutput:
         self._file = None
 
     def open(self) -> None:
+        # A new output folder (e.g. --output-dir for a new day in the field)
+        # is created rather than ending the logger before it logged anything.
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._file = self.path.open("a", encoding="utf-8", newline="\n")
 
     def write_message(self, message: ParsedMessage) -> None:

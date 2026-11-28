@@ -1,4 +1,4 @@
-"""G1-G18 - hardware tests with DK A and the computer's Bluetooth adapter.
+"""G1-G20 - hardware tests with DK A and the computer's Bluetooth adapter.
 
 DK A runs the hil beacon build (Network_Beacon_nrf54 + dsa_dev.conf +
 2_Implementation/configs/hil.conf): after every reset it holds 500 synthetic contacts
@@ -528,3 +528,39 @@ def test_g18_readout_uses_mtu_498(hil_beacon, nearby):
     assert int(m.group(1)) == G18_MTU, f"negotiated MTU {m.group(1)}, expected {G18_MTU}"
     batches = [n[1] for n in result.notifications if n and n[0] == 0x02]
     assert batches and max(batches) == G18_BATCH, f"largest contact batch {max(batches, default=0)}, expected {G18_BATCH}"
+
+
+# --- parameter sets from the laptop (Release 2.0, Q10) -----------------------------
+
+@pytest.mark.ble
+def test_g19_parameter_set_accepted_kept_and_advertised(hil_beacon, laptop):
+    """A set from the laptop's own Bluetooth: accepted, the value applied,
+    repeats without a log line, the version kept across a reset and
+    advertised as the 4th manufacturer byte."""
+    dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
+    assert dut.wait_for(r"Fleet key fingerprint (\w+)", timeout=5).group(1) == "be45cb26"
+    version = laptop.send(dut, a, {"P_RSSI_NETWORK": 70}, expect=r"Network RSSI threshold set to -70 dBm")
+    repeats = laptop.quiet_for(dut, laptop.payload({"P_RSSI_NETWORK": 70}, "DSA", version), 15)
+    assert not repeats, f"the same version must be skipped silently: {repeats}"
+    hil_beacon.reset_a(wait_for=rf"Parameter set: DSA version {version}\b")
+    assert not any("No stored network parameters" in line for line in dut.lines)
+    assert laptop.advertised_version(a) == version
+
+
+@pytest.mark.ble
+def test_g20_parameter_set_rejections(hil_beacon, laptop):
+    """Wrong MAC rejected, a DSL set ignored silently, an older set
+    rejected with one log line; a newer set with another parameter resets
+    the earlier one to its default first (complete sets)."""
+    dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
+    first = laptop.send(dut, a, {"P_RSSI_NETWORK": 70})
+    bad = bytearray(laptop.payload({"P_RSSI_NETWORK": 60}, "DSA", first + 1))
+    bad[-1] ^= 1
+    laptop.send_raw(dut, bytes(bad), rf"Parameter set rejected: MAC \(version {first + 1}\)")
+    other = laptop.quiet_for(dut, laptop.payload({"P_RSSI_NETWORK": 60}, "DSL", first + 5), 15)
+    assert not other, f"a DSL set must be ignored silently by a DSA beacon: {other}"
+    second = laptop.send(dut, a, {"P_MOTION_INACTIVITY_TIMEOUT_S": 600})
+    assert any("Network parameters reset" in line for line in dut.lines), "complete set: defaults first"
+    laptop.send_raw(dut, laptop.payload({"P_RSSI_NETWORK": 70}, "DSA", first),
+                    rf"Parameter set rejected: version {first} lower than {second}")
+    laptop.reset(dut, a)

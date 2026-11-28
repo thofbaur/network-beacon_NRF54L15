@@ -483,3 +483,48 @@ Of the 652 + 81 batches of a full readout, 81 carry only 20 contacts: the
 export does not cross the end of a flash block (804 contacts = 8 x 98 + 20).
 Filling these batches from the next block would save about one tenth of the
 readout time; not done.
+
+## 2026-11-28: Parameter Sets From The Laptop, Signed, Versioned Per Type (Q10)
+
+The beacon no longer takes `DSZ` commands. Settings come from the laptop
+station as **parameter sets**: one legacy advertisement without a name,
+manufacturer data `FF FF | C1 | version | type | 0-6 triples | MAC (6)`
+(layout in `shared/common_include.h`, `PARAM_SET_*`). Windows can only send
+legacy advertisements (31 bytes, no flags), so 6 triples and a 6-byte MAC
+fill it exactly; more than 6 parameters different from the defaults are not
+supported (decided 2026-11-28, no fragments).
+
+- **Complete sets.** A set lists every parameter that differs from the
+  firmware defaults. The beacon resets every domain to its defaults (the
+  existing `*_RESET_PARAMS` paths) and applies the triples in the same
+  command batch (`radio_apply_parameter_set()`), so each domain validates
+  and saves once. A beacon that missed versions still ends with exactly the
+  set it advertises. A rejected value leaves that parameter at its default.
+- **Versions.** 1 byte, 0 = defaults. The beacon accepts only a higher
+  version than the one it runs, stores it (`dsa/paramset`, saved after the
+  domains) and advertises it as the 4th manufacturer byte
+  (`ADV_POS_PARAM_VERSION`). The same version is skipped silently (the
+  station repeats a set every 100 ms); a lower one is logged once.
+- **Types.** Byte 4 is the last letter of the advertised name (`A`, `L`,
+  `T`); a beacon takes only its own type's sets, each type has its own
+  version sequence. The type is fixed at build time (Q16 would change that).
+- **MAC.** First 6 bytes of HMAC-SHA256 with the 128-bit fleet key
+  (`CONFIG_DSA_FLEET_KEY`, from the git-ignored `fleet_key.conf`; the build
+  fails without one; the test suite has a public test key). Software
+  SHA-256 in `command_auth.c` instead of PSA Crypto: the build runs under
+  TF-M, so PSA would go through the secure partition for one MAC per new
+  set; the software code is small and the host tests run the same code
+  (C12 checks it against Python's `hashlib`/`hmac`). The fingerprint (first
+  4 bytes of SHA-256 of the key) is printed at boot.
+- **Cheap checks in the scan callback.** Format, own type, higher version
+  and "not the packet queued last" are checked in `param_set_offer()`; only
+  what passes reaches the queue (4 deep) and the MAC check in the storage
+  work queue.
+- **No accept list.** The laptop's address rotates every few minutes, so it
+  cannot be in the controller's filter accept list. The scan takes every
+  advertiser; `radio.c` counts contacts only from addresses in
+  `known_device_table` (as the accept list did) and offers everything else
+  to `param_set_offer()`. Costs CPU wake-ups among many foreign devices
+  (current check in the I class).
+- Receivers accept 3 or more manufacturer bytes (DK Base, laptop station).
+  A mixed fleet with 1.x beacons is not supported.

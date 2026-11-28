@@ -52,9 +52,7 @@ definitions, passed to `west build -b <board> -d <dir> --sysbuild <app> -- …`.
 |---|---|---|
 | `base_release` | `Network_Base_nrf54`, DK | Build succeeds. |
 | `base_hil_254` | Base, DK, `2_Implementation/configs/base_hil.conf`, `-DCONFIG_DSA_TARGET_BEACON_ID=254` | Build succeeds. |
-| `control_release` | `Network_Control_nrf54`, DK | Build succeeds. |
 | `scan_new_tags` | `Scan_New_Tags`, DK | Build succeeds. |
-| `test_e2_control_commander_builds` | Control, DK, `2_Implementation/configs/control_uart_commands.conf` | Build succeeds. Skipped with `PREREQUISITE MISSING`. |
 
 ---
 

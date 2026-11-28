@@ -11,7 +11,7 @@ from collections import Counter
 import pytest
 
 from cparse import parse_known_device_table
-from repo import BEACON, RADIO_IDS_C, read_text
+from repo import RADIO_IDS_C, read_text
 
 FIELDED_IDS = set(range(1, 171))
 DEVELOPMENT_KIT_IDS = {252, 253, 254}
@@ -62,15 +62,6 @@ def test_a2_random_addresses_are_static_random(table):
     bad = [d for d in table if d.addr_type == "BT_ADDR_LE_RANDOM" and (d.addr[5] & 0xC0) != 0xC0]
     assert not bad, "not static random addresses: " + ", ".join(
         f"id {d.device_id} (line {d.line})" for d in bad
-    )
-
-
-def test_a2_table_fits_controller_accept_list(table):
-    size = re.search(r"^CONFIG_BT_CTLR_FAL_SIZE=(\d+)", read_text(BEACON / "prj.conf"), re.M)
-    assert size, "CONFIG_BT_CTLR_FAL_SIZE not set in Network_Beacon_nrf54/prj.conf"
-    assert len(table) <= int(size.group(1)), (
-        "radio.c adds every known device to the controller filter accept list; "
-        f"{len(table)} entries exceed CONFIG_BT_CTLR_FAL_SIZE={size.group(1)}"
     )
 
 

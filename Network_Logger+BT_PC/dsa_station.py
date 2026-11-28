@@ -69,7 +69,7 @@ DEFAULT_LEVEL = 3  # Base button 0
 DEFAULT_PARALLEL = 3  # readouts at the same time (S23; bench 2026-11-26: 3 links on one adapter)
 MAX_PARALLEL = 5
 DATA_LEVEL_MASK = 0x0F
-MANUFACTURER_PAYLOAD_LEN = 3
+MANUFACTURER_PAYLOAD_LEN = 3  # at least; a 4th byte is the parameter-set version (Q10)
 IDLE_TIMEOUT_S = 10.0  # NUS_RX_IDLE_TIMEOUT, Base nus.c
 FINISH_DISCONNECT_DELAY_S = 0.05  # DSA_FINISH_DISCONNECT_DELAY, Base radio.c
 CONNECT_TIMEOUT_S = 10.0
@@ -85,6 +85,9 @@ class Advert:
     network_status: int
     rssi: int
     device: Any
+    # Version of the parameter set the beacon runs (4th byte, Release 2.0
+    # Q10); None for a beacon that advertises 3 bytes (firmware 1.x).
+    param_version: Optional[int] = None
 
     @property
     def level(self) -> int:
@@ -104,9 +107,10 @@ def parse_advert(name: Optional[str], manufacturer_data: dict[int, bytes], rssi:
     if name not in tuple(names):
         return None
     mfg = manufacturer_bytes(manufacturer_data)
-    if mfg is None or len(mfg) != MANUFACTURER_PAYLOAD_LEN:
+    if mfg is None or len(mfg) < MANUFACTURER_PAYLOAD_LEN:
         return None
-    return Advert(name, mfg[0], mfg[1], mfg[2], rssi, device)
+    version = mfg[MANUFACTURER_PAYLOAD_LEN] if len(mfg) > MANUFACTURER_PAYLOAD_LEN else None
+    return Advert(name, mfg[0], mfg[1], mfg[2], rssi, device, version)
 
 
 def should_read(advert: Advert, level: int, target: Optional[int] = None) -> bool:
@@ -280,7 +284,7 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
 
 STATE_FILE = "Last_Beacon_State.log"
 STATE_COLUMNS = ("id", "type", "last_readout", "result", "self_reports", "eco_sessions", "voltage_mv", "battery",
-                 "status_byte", "status", "uptime_s", "last_seen", "rssi", "level")
+                 "status_byte", "status", "uptime_s", "last_seen", "rssi", "level", "param_version", "deactivated")
 # Bits of the advertised radio status byte (shared/common_include.h RADIO_STATUS_*, device.h STORAGE_STATUS_*)
 STATUS_BITS = ((0, "scan error"), (1, "NUS error"), (2, "storage full"), (3, "parameter error"),
                (4, "storage error"), (5, "motion unavailable"), (6, "motion probe timeout"))
@@ -346,7 +350,8 @@ class BeaconStateStore:
         row = self._row(advert.beacon_id)
         row.update(type=advert.name, battery=battery_text(advert.network_status),
                    status_byte=f"0x{advert.radio_status:02X}", status=status_text(advert.radio_status),
-                   last_seen=self._now(), rssi=str(advert.rssi), level=str(advert.level))
+                   last_seen=self._now(), rssi=str(advert.rssi), level=str(advert.level),
+                   param_version="" if advert.param_version is None else str(advert.param_version))
         return row
 
     def record_advert(self, advert: Advert) -> None:
@@ -369,6 +374,18 @@ class BeaconStateStore:
         """Connection failed: no readout, the last one stays the last."""
         self._advert(advert)["result"] = "connection failed"
         self.write()
+
+    def set_deactivated(self, beacon_id: int, on: bool) -> bool:
+        """Mark a beacon deactivated (time of the mark) or active again
+        (empty). Only the operator sets it; readouts and advertisements
+        leave it alone. Written at once; returns whether it changed.
+        KeyError for a beacon that was never recorded."""
+        row = self.rows[beacon_id]
+        if bool(row.get("deactivated")) == on:
+            return False
+        row["deactivated"] = self._now() if on else ""
+        self.write()
+        return True
 
     def last_readout(self, beacon_id: int) -> str:
         """Time of the last readout as text ('' if never: sorts first)."""

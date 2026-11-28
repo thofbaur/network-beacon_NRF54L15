@@ -12,8 +12,8 @@ jlink_serial = 1057714900
 beacon_id = 254
 
 [dk_b]
-# Partner board: reprogrammed by the tests as Base, Commander (Control),
-# Beacon, or Scan_New_Tags.
+# Partner board: reprogrammed by the tests as Base, Beacon, or
+# Scan_New_Tags (parameter sets come from the laptop itself).
 jlink_serial = 1057727131
 vcom = "COM11"
 beacon_id = 253

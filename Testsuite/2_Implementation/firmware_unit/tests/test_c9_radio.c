@@ -1,8 +1,9 @@
 /*
- * C9 - radio.c: advertisement content, accept list, the command path from
- * a raw advertising report through parse_advertisement_cb ->
- * evaluate_command_data -> domain routing, radio parameter validation and
- * persistence, and eco-mode scanning. Advertising reports are injected via
+ * C9 - radio.c: advertisement content, the scan without accept list
+ * (contacts only from known beacons), the parameter-set path from a raw
+ * advertising report through param_set.c -> radio_apply_parameter_set ->
+ * domain routing (Q10; signing and versions in C12), radio parameter
+ * validation and persistence, and eco-mode scanning. Advertising reports are injected via
  * the scan callback captured by the Bluetooth shim; led/network/motion/eco
  * log/nus are recording fakes. See 1_Specification/C_firmware_unit.md.
  */
@@ -16,6 +17,8 @@
 #include "fake_peers.h"
 #include "fake_settings.h"
 #include "minitest.h"
+#include "param_set.h"
+#include "param_set_helper.h"
 #include "radio.h"
 #include "radio_ids.h"
 
@@ -57,9 +60,12 @@ static void boot(void)
 	shim_run_ready_work();
 }
 
+static uint8_t next_version;
+
 static void setup(void)
 {
 	reset_all();
+	next_version = 0;
 }
 
 static void deliver(const char *name, const uint8_t *mfg, uint8_t mfg_len, int8_t rssi)
@@ -71,14 +77,22 @@ static void deliver(const char *name, const uint8_t *mfg, uint8_t mfg_len, int8_
 	MT_ASSERT(shim_bt_deliver_adv(&peer_addr, rssi, ad, len));
 }
 
-/* Command advertisement as the Control tool builds it:
- * target, then (parameter, HI(value), LO(value)) triples.
+/* A parameter set with one parameter, as the laptop station sends it:
+ * every parameter at its default except this one. Each call is the next
+ * version, so the beacon accepts it.
  */
-static void send_command(uint8_t target, uint8_t parameter, uint16_t value)
+static void send_set(uint8_t parameter, uint16_t value)
 {
-	uint8_t mfg[4] = { target, parameter, (uint8_t)(value >> 8), (uint8_t)value };
+	struct ps_triple triple = { parameter, value };
 
-	deliver("DSZ", mfg, sizeof(mfg), -40);
+	ps_deliver(++next_version, 'A', &triple, 1);
+	shim_run_ready_work();
+}
+
+/* A set without parameters: everything back to the firmware defaults. */
+static void send_empty_set(void)
+{
+	ps_deliver(++next_version, 'A', NULL, 0);
 	shim_run_ready_work();
 }
 
@@ -101,19 +115,12 @@ static void put_radio_record(const uint8_t stored[17])
 
 /* ---- startup / advertising --------------------------------------------- */
 
-MT_TEST(c9_init_adds_every_known_device_to_accept_list)
+MT_TEST(c9_scan_takes_every_advertiser_without_accept_list)
 {
 	boot();
-	MT_ASSERT_EQ(known_device_table_len, shim_bt.accept_list_adds);
+	MT_ASSERT_EQ(0, shim_bt.accept_list_adds);
+	MT_ASSERT(!(shim_bt.scan_param.options & BT_LE_SCAN_OPT_FILTER_ACCEPT_LIST));
 	MT_ASSERT(!(device_get_radio_status() & RADIO_STATUS_SCAN_ERROR));
-}
-
-MT_TEST(c9_accept_list_failure_sets_scan_error_but_keeps_advertising)
-{
-	shim_bt.accept_list_err = -ENOMEM;
-	boot();
-	MT_ASSERT(device_get_radio_status() & RADIO_STATUS_SCAN_ERROR);
-	MT_ASSERT(shim_bt.advertising);
 }
 
 MT_TEST(c9_advertisement_carries_name_id_and_status_bytes)
@@ -122,10 +129,11 @@ MT_TEST(c9_advertisement_carries_name_id_and_status_bytes)
 	boot();
 	MT_ASSERT_EQ(3, shim_bt.adv_name_len);
 	MT_ASSERT_MEM_EQ("DSA", shim_bt.adv_name, 3);
-	MT_ASSERT_EQ(3, shim_bt.adv_mfg_len);
+	MT_ASSERT_EQ(4, shim_bt.adv_mfg_len);
 	MT_ASSERT_EQ(OWN_ID, shim_bt.adv_mfg[ADV_POS_ID]);
 	MT_ASSERT_EQ(device_get_radio_status(), shim_bt.adv_mfg[ADV_POS_RADIO_STATUS]);
 	MT_ASSERT_EQ(0x35, shim_bt.adv_mfg[ADV_POS_NETWORK_STATUS]);
+	MT_ASSERT_EQ(0, shim_bt.adv_mfg[ADV_POS_PARAM_VERSION]);
 }
 
 MT_TEST(c9_default_radio_timing_is_applied)
@@ -138,7 +146,7 @@ MT_TEST(c9_default_radio_timing_is_applied)
 	MT_ASSERT_EQ(SCAN_INTERVAL_UNITS, shim_bt.scan_param.interval);
 	MT_ASSERT_EQ(SCAN_WINDOW_UNITS, shim_bt.scan_param.window);
 	MT_ASSERT_EQ(BT_LE_SCAN_TYPE_PASSIVE, shim_bt.scan_param.type);
-	MT_ASSERT(shim_bt.scan_param.options & BT_LE_SCAN_OPT_FILTER_ACCEPT_LIST);
+	MT_ASSERT(!(shim_bt.scan_param.options & BT_LE_SCAN_OPT_FILTER_ACCEPT_LIST));
 }
 
 MT_TEST(c9_start_fails_when_advertising_fails)
@@ -213,6 +221,29 @@ MT_TEST(c9_other_names_and_missing_id_are_ignored)
 	MT_ASSERT_EQ(0, fake_peers.contact_count);
 }
 
+MT_TEST(c9_contacts_only_from_known_beacons)
+{
+	uint8_t mfg[3] = { 7, 0, 0 };
+	uint8_t ad[32];
+	uint16_t len = shim_bt_build_adv(ad, sizeof(ad), "DSA", mfg, 3);
+
+	boot();
+	MT_ASSERT(shim_bt_deliver_adv(&laptop_addr, -50, ad, len));
+	MT_ASSERT_EQ(0, fake_peers.contact_count);
+	MT_ASSERT(shim_bt_deliver_adv(&peer_addr, -50, ad, len));
+	MT_ASSERT_EQ(1, fake_peers.contact_count);
+}
+
+MT_TEST(c9_four_byte_beacon_advertisement_is_a_contact)
+{
+	uint8_t mfg[4] = { 7, 0, 0, 3 }; /* with a parameter version (Q10) */
+
+	boot();
+	deliver("DSA", mfg, 4, -55);
+	MT_ASSERT_EQ(1, fake_peers.contact_count);
+	MT_ASSERT_EQ(7, fake_peers.contacts[0].id);
+}
+
 MT_TEST(c9_malformed_ad_structures_do_not_crash)
 {
 	const uint8_t overlong[] = { 0x10, BT_DATA_NAME_COMPLETE, 'D', 'S', 'A' };
@@ -224,88 +255,108 @@ MT_TEST(c9_malformed_ad_structures_do_not_crash)
 	MT_ASSERT_EQ(0, fake_peers.contact_count);
 }
 
-/* ---- command path ------------------------------------------------------ */
+/* ---- parameter-set path ------------------------------------------------ */
 
-MT_TEST(c9_command_for_own_id_is_routed_by_parameter_base)
+MT_TEST(c9_set_resets_every_domain_then_routes_by_parameter_base)
 {
-	uint8_t mfg[] = { OWN_ID,
-			  P_MAIN_LED_ACTIVE, 0, 1,
-			  P_RSSI_NETWORK, 0, 70,
-			  P_MOTION_INACTIVITY_TIMEOUT_S, 0x02, 0x58 };
+	const struct ps_triple triples[] = {
+		{ P_MAIN_LED_ACTIVE, 1 },
+		{ P_RSSI_NETWORK, 70 },
+		{ P_MOTION_INACTIVITY_TIMEOUT_S, 600 },
+	};
 
 	boot();
-	deliver("DSZ", mfg, sizeof(mfg), -40);
+	ps_deliver(1, 'A', triples, 3);
 	shim_run_ready_work();
-	MT_ASSERT_EQ(1, fake_peers.led_cmd_count);
-	MT_ASSERT_EQ(P_MAIN_LED_ACTIVE, fake_peers.led_cmds[0].parameter);
-	MT_ASSERT_EQ(1, fake_peers.led_cmds[0].value);
-	MT_ASSERT_EQ(1, fake_peers.network_cmd_count);
-	MT_ASSERT_EQ(70, fake_peers.network_cmds[0].value);
-	MT_ASSERT_EQ(1, fake_peers.motion_cmd_count);
-	MT_ASSERT_EQ(600, fake_peers.motion_cmds[0].value);
+	MT_ASSERT_EQ(2, fake_peers.led_cmd_count);
+	MT_ASSERT_EQ(P_MAIN_RESET_PARAMS, fake_peers.led_cmds[0].parameter);
+	MT_ASSERT_EQ(P_MAIN_LED_ACTIVE, fake_peers.led_cmds[1].parameter);
+	MT_ASSERT_EQ(1, fake_peers.led_cmds[1].value);
+	MT_ASSERT_EQ(2, fake_peers.network_cmd_count);
+	MT_ASSERT_EQ(P_NETWORK_RESET_PARAMS, fake_peers.network_cmds[0].parameter);
+	MT_ASSERT_EQ(70, fake_peers.network_cmds[1].value);
+	MT_ASSERT_EQ(2, fake_peers.motion_cmd_count);
+	MT_ASSERT_EQ(P_MOTION_RESET_PARAMS, fake_peers.motion_cmds[0].parameter);
+	MT_ASSERT_EQ(600, fake_peers.motion_cmds[1].value);
 	MT_ASSERT_EQ(1, fake_peers.led_begin);
 	MT_ASSERT_EQ(1, fake_peers.led_commit);
 	MT_ASSERT_EQ(1, fake_peers.network_commit);
 	MT_ASSERT_EQ(1, fake_peers.motion_commit);
 }
 
-MT_TEST(c9_broadcast_command_is_accepted)
+MT_TEST(c9_empty_set_resets_every_domain)
 {
 	boot();
-	send_command(0xFF, P_RSSI_LOCATION, 90);
+	send_empty_set();
+	MT_ASSERT_EQ(1, fake_peers.led_cmd_count);
+	MT_ASSERT_EQ(P_MAIN_RESET_PARAMS, fake_peers.led_cmds[0].parameter);
 	MT_ASSERT_EQ(1, fake_peers.network_cmd_count);
+	MT_ASSERT_EQ(1, fake_peers.motion_cmd_count);
+	MT_ASSERT_EQ(1, param_set_version());
 }
 
-MT_TEST(c9_command_for_other_id_is_ignored)
+MT_TEST(c9_set_with_partial_triple_is_ignored)
 {
-	boot();
-	send_command(1, P_RSSI_NETWORK, 90);
-	MT_ASSERT_EQ(0, fake_peers.network_cmd_count);
-	MT_ASSERT_EQ(0, fake_peers.network_begin);
-}
-
-MT_TEST(c9_command_with_partial_triple_is_rejected)
-{
-	uint8_t mfg[] = { OWN_ID, P_RSSI_NETWORK, 0, 70, P_RSSI_LOCATION, 0 };
+	uint8_t mfg[PARAM_SET_MAX_LEN + 3];
+	struct ps_triple triple = { P_RSSI_NETWORK, 70 };
+	uint8_t len = ps_build(mfg, 1, 'A', &triple, 1);
 
 	boot();
-	deliver("DSZ", mfg, sizeof(mfg), -40);
+	mfg[len] = 0; /* one byte more: not a whole number of triples */
+	ps_deliver_raw(mfg, len + 1);
 	shim_run_ready_work();
-	MT_ASSERT_EQ(0, fake_peers.network_cmd_count);
 	MT_ASSERT_EQ(0, fake_peers.network_begin);
+	MT_ASSERT_EQ(0, param_set_version());
 }
 
 MT_TEST(c9_unknown_parameter_base_is_skipped)
 {
-	uint8_t mfg[] = { OWN_ID, 0x40, 0, 1, P_RSSI_NETWORK, 0, 70 };
+	const struct ps_triple triples[] = { { 0x40, 1 }, { P_RSSI_NETWORK, 70 } };
 
 	boot();
-	deliver("DSZ", mfg, sizeof(mfg), -40);
+	ps_deliver(1, 'A', triples, 2);
 	shim_run_ready_work();
-	MT_ASSERT_EQ(0, fake_peers.led_cmd_count);
-	MT_ASSERT_EQ(0, fake_peers.motion_cmd_count);
-	MT_ASSERT_EQ(1, fake_peers.network_cmd_count);
+	MT_ASSERT_EQ(1, fake_peers.led_cmd_count); /* the reset only */
+	MT_ASSERT_EQ(1, fake_peers.motion_cmd_count);
+	MT_ASSERT_EQ(2, fake_peers.network_cmd_count);
+	MT_ASSERT(shim_log_contains("Unknown parameter base 0x40"));
 }
 
-MT_TEST(c9_command_without_manufacturer_data_is_ignored)
+MT_TEST(c9_dsz_command_is_ignored)
 {
+	uint8_t mfg[] = { OWN_ID, P_RSSI_NETWORK, 0, 70 };
+	uint8_t ad[32];
+	uint16_t len = shim_bt_build_adv(ad, sizeof(ad), "DSZ", mfg, sizeof(mfg));
+
 	boot();
-	deliver("DSZ", NULL, 0, -40);
+	MT_ASSERT(shim_bt_deliver_adv(&laptop_addr, -40, ad, len));
+	MT_ASSERT(shim_bt_deliver_adv(&peer_addr, -40, ad, len));
 	shim_run_ready_work();
 	MT_ASSERT_EQ(0, fake_peers.network_begin);
+	MT_ASSERT_EQ(0, fake_peers.contact_count);
 }
 
-MT_TEST(c9_command_queue_holds_four_commands)
+MT_TEST(c9_set_queue_holds_four_sets)
 {
 	boot();
-	for (int i = 0; i < 5; i++) {
-		uint8_t mfg[] = { OWN_ID, P_RSSI_NETWORK, 0, (uint8_t)(60 + i) };
+	for (uint8_t v = 1; v <= 5; v++) {
+		struct ps_triple triple = { P_RSSI_NETWORK, (uint16_t)(60 + v) };
 
-		deliver("DSZ", mfg, sizeof(mfg), -40);
+		ps_deliver(v, 'A', &triple, 1);
 	}
 	shim_run_ready_work();
-	MT_ASSERT_EQ(4, fake_peers.network_cmd_count);
-	MT_ASSERT(shim_log_contains("Command queue full"));
+	MT_ASSERT_EQ(4, fake_peers.network_begin);
+	MT_ASSERT(shim_log_contains("Parameter set queue full"));
+	MT_ASSERT_EQ(4, param_set_version());
+}
+
+MT_TEST(c9_version_is_advertised)
+{
+	boot();
+	send_set(P_RSSI_NETWORK, 70);
+	send_set(P_RSSI_NETWORK, 71);
+	MT_ASSERT_EQ(4, shim_bt.adv_mfg_len);
+	MT_ASSERT_EQ(2, shim_bt.adv_mfg[ADV_POS_PARAM_VERSION]);
 }
 
 /* ---- radio parameters -------------------------------------------------- */
@@ -313,7 +364,7 @@ MT_TEST(c9_command_queue_holds_four_commands)
 MT_TEST(c9_adv_interval_command_applies_and_persists)
 {
 	boot();
-	send_command(OWN_ID, P_ADV_INTERVAL_MS, 1000);
+	send_set(P_ADV_INTERVAL_MS, 1000);
 	MT_ASSERT_EQ(1600, shim_bt.adv_param.interval_min);
 	MT_ASSERT_EQ(1600, shim_bt.adv_param.interval_max);
 	MT_ASSERT(radio_saved());
@@ -322,20 +373,20 @@ MT_TEST(c9_adv_interval_command_applies_and_persists)
 MT_TEST(c9_adv_interval_bounds)
 {
 	boot();
-	send_command(OWN_ID, P_ADV_INTERVAL_MS, 19);	/* 30 units < 0x20 */
+	send_set(P_ADV_INTERVAL_MS, 19);	/* 30 units < 0x20 */
 	MT_ASSERT_EQ(ADV_MIN_UNITS, shim_bt.adv_param.interval_min);
-	send_command(OWN_ID, P_ADV_INTERVAL_MS, 20);	/* 32 units */
+	send_set(P_ADV_INTERVAL_MS, 20);	/* 32 units */
 	MT_ASSERT_EQ(32, shim_bt.adv_param.interval_min);
-	send_command(OWN_ID, P_ADV_INTERVAL_MS, 10240); /* 0x4000 */
+	send_set(P_ADV_INTERVAL_MS, 10240); /* 0x4000 */
 	MT_ASSERT_EQ(0x4000, shim_bt.adv_param.interval_min);
-	send_command(OWN_ID, P_ADV_INTERVAL_MS, 10241); /* > 0x4000 */
-	MT_ASSERT_EQ(0x4000, shim_bt.adv_param.interval_min);
+	send_set(P_ADV_INTERVAL_MS, 10241); /* > 0x4000: stays at the default */
+	MT_ASSERT_EQ(ADV_MIN_UNITS, shim_bt.adv_param.interval_min);
 }
 
 MT_TEST(c9_scan_window_above_interval_is_rejected)
 {
 	boot();
-	send_command(OWN_ID, P_SCAN_WINDOW_MS, 8000);
+	send_set(P_SCAN_WINDOW_MS, 8000);
 	MT_ASSERT_EQ(SCAN_WINDOW_UNITS, shim_bt.scan_param.window);
 	MT_ASSERT(!radio_saved());
 	MT_ASSERT(shim_log_contains("Rejecting invalid radio parameters"));
@@ -344,26 +395,27 @@ MT_TEST(c9_scan_window_above_interval_is_rejected)
 MT_TEST(c9_scan_interval_bounds)
 {
 	boot();
-	send_command(OWN_ID, P_SCAN_INTERVAL_MS, 10241); /* > 0x4000 units */
+	send_set(P_SCAN_INTERVAL_MS, 10241); /* > 0x4000 units: default */
 	MT_ASSERT_EQ(SCAN_INTERVAL_UNITS, shim_bt.scan_param.interval);
-	send_command(OWN_ID, P_SCAN_INTERVAL_MS, 10240);
+	send_set(P_SCAN_INTERVAL_MS, 10240);
 	MT_ASSERT_EQ(0x4000, shim_bt.scan_param.interval);
-	send_command(OWN_ID, P_SCAN_INTERVAL_MS, 100);	/* below window 120 ms */
+	send_set(P_SCAN_INTERVAL_MS, 100);	/* below window 120 ms: set rejected */
 	MT_ASSERT_EQ(0x4000, shim_bt.scan_param.interval);
 }
 
 MT_TEST(c9_zero_eco_scan_period_is_rejected)
 {
 	boot();
-	send_command(OWN_ID, P_ECO_SCAN_PERIOD_S, 0);
+	send_set(P_ECO_SCAN_PERIOD_S, 0);
 	MT_ASSERT(!radio_saved());
 }
 
-MT_TEST(c9_reset_command_restores_default_timing)
+MT_TEST(c9_next_set_without_the_parameter_restores_default_timing)
 {
 	boot();
-	send_command(OWN_ID, P_ADV_INTERVAL_MS, 1000);
-	send_command(OWN_ID, P_RADIO_RESET_PARAMS, 0);
+	send_set(P_ADV_INTERVAL_MS, 1000);
+	MT_ASSERT_EQ(1600, shim_bt.adv_param.interval_min);
+	send_empty_set();
 	MT_ASSERT_EQ(ADV_MIN_UNITS, shim_bt.adv_param.interval_min);
 }
 
@@ -445,7 +497,7 @@ MT_TEST(c9_manual_eco_mode_keeps_periodic_scan_bursts)
 	int starts;
 
 	boot();
-	send_command(OWN_ID, P_SET_RAD_ACTIVE, 0);
+	send_set(P_SET_RAD_ACTIVE, 0);
 	MT_ASSERT_EQ(1, fake_peers.eco_enter_calls);
 	MT_ASSERT(radio_saved());
 	starts = shim_bt.scan_start_calls;
@@ -462,7 +514,7 @@ MT_TEST(c9_manual_eco_mode_can_be_left_by_command)
 	int64_t waited_ms = 0;
 
 	boot();
-	send_command(OWN_ID, P_SET_RAD_ACTIVE, 0);
+	send_set(P_SET_RAD_ACTIVE, 0);
 	/* Past the first burst, then wait for the next one: a command can only
 	 * be received while a burst scans.
 	 */
@@ -473,7 +525,7 @@ MT_TEST(c9_manual_eco_mode_can_be_left_by_command)
 	}
 	MT_ASSERT_MSG(shim_bt.scanning, "no scan burst within one period in manual eco "
 			      "mode - a P_SET_RAD_ACTIVE=1 command cannot be received");
-	send_command(OWN_ID, P_SET_RAD_ACTIVE, 1);
+	send_set(P_SET_RAD_ACTIVE, 1);
 	MT_ASSERT_EQ(1, fake_peers.eco_leave_calls);
 	MT_ASSERT(shim_bt.scanning);
 	MT_ASSERT_EQ(SCAN_WINDOW_UNITS, shim_bt.scan_param.window);
@@ -516,10 +568,10 @@ MT_TEST(c9_eco_led_and_status_bit_same_for_both_triggers)
 {
 	boot();
 	/* manual trigger */
-	send_command(OWN_ID, P_SET_RAD_ACTIVE, 0);
+	send_set(P_SET_RAD_ACTIVE, 0);
 	MT_ASSERT_EQ(1, fake_peers.led_suspend_calls);
 	MT_ASSERT(device_get_network_status() & ECO_MODE_MASK);
-	send_command(OWN_ID, P_SET_RAD_ACTIVE, 1);
+	send_set(P_SET_RAD_ACTIVE, 1);
 	MT_ASSERT_EQ(1, fake_peers.led_resume_calls);
 	MT_ASSERT(!(device_get_network_status() & ECO_MODE_MASK));
 	/* motion trigger */
@@ -538,7 +590,7 @@ MT_TEST(c9_motion_override_ends_inside_manual_eco_keeps_bursts)
 	int starts;
 
 	boot();
-	send_command(OWN_ID, P_SET_RAD_ACTIVE, 0);
+	send_set(P_SET_RAD_ACTIVE, 0);
 	radio_set_eco_override(true);
 	radio_set_eco_override(false);
 	MT_ASSERT_EQ(1, fake_peers.eco_enter_calls);
@@ -556,9 +608,9 @@ MT_TEST(c9_leaving_eco_keeps_continuous_scan)
 	int stops;
 
 	boot();
-	send_command(OWN_ID, P_SET_RAD_ACTIVE, 0);
+	send_set(P_SET_RAD_ACTIVE, 0);
 	shim_advance_ms(50); /* inside a burst */
-	send_command(OWN_ID, P_SET_RAD_ACTIVE, 1);
+	send_set(P_SET_RAD_ACTIVE, 1);
 	MT_ASSERT(shim_bt.scanning);
 	MT_ASSERT_EQ(SCAN_WINDOW_UNITS, shim_bt.scan_param.window);
 	stops = shim_bt.scan_stop_calls;
@@ -573,7 +625,7 @@ MT_TEST(c9_eco_burst_start_failure_sets_scan_error)
 	boot();
 	MT_ASSERT(!(device_get_radio_status() & RADIO_STATUS_SCAN_ERROR));
 	shim_bt.scan_start_err = -EIO;
-	send_command(OWN_ID, P_SET_RAD_ACTIVE, 0);
+	send_set(P_SET_RAD_ACTIVE, 0);
 	MT_ASSERT_MSG(device_get_radio_status() & RADIO_STATUS_SCAN_ERROR,
 		      "a failed eco scan burst must set the scan error bit");
 	shim_bt.scan_start_err = 0;
@@ -583,8 +635,7 @@ MT_TEST(c9_eco_burst_start_failure_sets_scan_error)
 }
 
 MT_MAIN_WITH_SETUP(setup,
-	MT_CASE(c9_init_adds_every_known_device_to_accept_list),
-	MT_CASE(c9_accept_list_failure_sets_scan_error_but_keeps_advertising),
+	MT_CASE(c9_scan_takes_every_advertiser_without_accept_list),
 	MT_CASE(c9_advertisement_carries_name_id_and_status_bytes),
 	MT_CASE(c9_default_radio_timing_is_applied),
 	MT_CASE(c9_start_fails_when_advertising_fails),
@@ -594,20 +645,22 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c9_status_update_skipped_while_nus_connected),
 	MT_CASE(c9_dsa_dst_dsl_advertisements_are_contacts),
 	MT_CASE(c9_other_names_and_missing_id_are_ignored),
+	MT_CASE(c9_contacts_only_from_known_beacons),
+	MT_CASE(c9_four_byte_beacon_advertisement_is_a_contact),
 	MT_CASE(c9_malformed_ad_structures_do_not_crash),
-	MT_CASE(c9_command_for_own_id_is_routed_by_parameter_base),
-	MT_CASE(c9_broadcast_command_is_accepted),
-	MT_CASE(c9_command_for_other_id_is_ignored),
-	MT_CASE(c9_command_with_partial_triple_is_rejected),
+	MT_CASE(c9_set_resets_every_domain_then_routes_by_parameter_base),
+	MT_CASE(c9_empty_set_resets_every_domain),
+	MT_CASE(c9_set_with_partial_triple_is_ignored),
 	MT_CASE(c9_unknown_parameter_base_is_skipped),
-	MT_CASE(c9_command_without_manufacturer_data_is_ignored),
-	MT_CASE(c9_command_queue_holds_four_commands),
+	MT_CASE(c9_dsz_command_is_ignored),
+	MT_CASE(c9_set_queue_holds_four_sets),
+	MT_CASE(c9_version_is_advertised),
 	MT_CASE(c9_adv_interval_command_applies_and_persists),
 	MT_CASE(c9_adv_interval_bounds),
 	MT_CASE(c9_scan_window_above_interval_is_rejected),
 	MT_CASE(c9_scan_interval_bounds),
 	MT_CASE(c9_zero_eco_scan_period_is_rejected),
-	MT_CASE(c9_reset_command_restores_default_timing),
+	MT_CASE(c9_next_set_without_the_parameter_restores_default_timing),
 	MT_CASE(c9_saved_radio_parameters_are_applied_at_boot),
 	MT_CASE(c9_invalid_saved_radio_parameters_fall_back_to_defaults),
 	MT_CASE(c9_motion_eco_override_scans_in_bursts),

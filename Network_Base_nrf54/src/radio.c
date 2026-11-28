@@ -19,7 +19,10 @@
 
 LOG_MODULE_DECLARE(network_base);
 
-#define DSA_MANUFACTURER_PAYLOAD_LEN 3
+/* At least id, radio status, network status; beacons from Release 2.0 add
+ * the parameter-set version (ADV_POS_PARAM_VERSION, Q10).
+ */
+#define DSA_MANUFACTURER_PAYLOAD_LEN ADV_MFG_MIN_LEN
 #define DSA_ATT_PAYLOAD_OVERHEAD 3U
 #define DSA_CONN_INTERVAL_MIN 6U
 #define DSA_CONN_INTERVAL_MAX 12U
@@ -227,7 +230,7 @@ static bool parse_advertising_data(struct bt_data *data, void *user_data)
 		break;
 
 	case BT_DATA_MANUFACTURER_DATA:
-		if (data->data_len == DSA_MANUFACTURER_PAYLOAD_LEN) {
+		if (data->data_len >= DSA_MANUFACTURER_PAYLOAD_LEN) {
 			adv->id = data->data[ADV_POS_ID];
 			adv->radio_status = data->data[ADV_POS_RADIO_STATUS];
 			adv->network_status = data->data[ADV_POS_NETWORK_STATUS];
