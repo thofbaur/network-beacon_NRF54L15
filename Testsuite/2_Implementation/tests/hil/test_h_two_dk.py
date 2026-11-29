@@ -362,8 +362,13 @@ def test_h12_finished_through_base_in_every_readout(base_chain):
             if not finished:
                 missing.append((i, len(contacts_from_base(readouts[-1]))))
             time.sleep(1.5)  # past the beacon's 1 s timeout, before the next reset clears the log
-            if any(H12_BEACON_TIMEOUT_LINE in line for line in dut.lines):
+            hits = [k for k, line in enumerate(dut.lines) if H12_BEACON_TIMEOUT_LINE in line]
+            if hits:
                 beacon_ended.append(i)
+                # Context for the analysis: stale lines from before the reset
+                # (no boot banner before them) or a real timeout.
+                print(f"H12 readout {i}: beacon timeout line {hits[0]} of {len(dut.lines)}; before it:",
+                      dut.lines[max(0, hits[0] - 8):hits[0] + 1], flush=True)
     print(f"'Transfer complete' missing in {len(missing)} of {H12_READOUTS} readouts: {missing[:10]}; "
           f"beacon ended the link after its timeout in {len(beacon_ended)}: {beacon_ended[:10]}")
     assert not missing, (f"'Transfer complete' missing in {len(missing)} of {H12_READOUTS} readouts "

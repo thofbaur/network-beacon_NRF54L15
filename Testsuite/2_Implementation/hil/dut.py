@@ -48,17 +48,27 @@ class Dut:
             self._jlink.reset(halt=False)
             self._jlink.rtt_start()
 
-    def poll(self) -> None:
+    def poll(self) -> int:
+        """Reads up to 4096 bytes of the RTT log; returns the byte count."""
         with self._lock:
             data = self._jlink.rtt_read(0, 4096)
         if data:
             self._text += bytes(data).decode("utf-8", errors="replace")
             *complete, self._text = self._text.split("\n")
             self.lines += [line.rstrip("\r") for line in complete]
+        return len(data or ())
 
-    def clear(self) -> None:
-        self.poll()
-        self.lines.clear()
+    def clear(self, max_s: float = 2.0) -> None:
+        """Drops everything logged so far. The J-Link buffers the RTT log on
+        the host; one poll reads only 4096 bytes of it, so a backlog (the log
+        was not read for a while, e.g. while DK B was reprogrammed) has to be
+        drained, or its old lines turn up after the clear (H12, readout 0)."""
+        with self._lock:
+            deadline = time.monotonic() + max_s
+            while self.poll() and time.monotonic() < deadline:
+                pass
+            self.lines.clear()
+            self._text = ""
 
     def wait_for(self, pattern: str, timeout: float = 10.0) -> re.Match:
         regex = re.compile(pattern)
