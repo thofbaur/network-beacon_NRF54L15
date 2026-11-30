@@ -213,21 +213,24 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
     result = ReadoutResult(advert.beacon_id)
     beacon = str(advert.beacon_id)
     t0 = clock()
-    queue: asyncio.Queue[bytes] = asyncio.Queue()
+    # (arrival time, notification): stamped in the callback, before the
+    # queue, the parsing and the write (S5).
+    queue: asyncio.Queue[tuple[float, bytes]] = asyncio.Queue()
 
-    def write(flag: int, payload: bytes, lines: tuple[str, ...]) -> None:
-        output.write_message(ParsedMessage(beacon, flag, DSA_NUS_FLAGS[flag], payload, lines))
+    def write(flag: int, payload: bytes, lines: tuple[str, ...], received_at: float) -> None:
+        output.write_message(ParsedMessage(beacon, flag, DSA_NUS_FLAGS[flag], payload, lines, received_at))
         output.sync()
 
     status = bytes([advert.radio_status])
-    write(DSA_NUS_FLAG_CONNECT_STATUS, status, parse_payload(DSA_NUS_FLAG_CONNECT_STATUS, status, b""))
+    write(DSA_NUS_FLAG_CONNECT_STATUS, status, parse_payload(DSA_NUS_FLAG_CONNECT_STATUS, status, b""),
+          time.time())
 
-    await link.start_notify(NUS_TX, lambda _char, data: queue.put_nowait(bytes(data)))
+    await link.start_notify(NUS_TX, lambda _char, data: queue.put_nowait((time.time(), bytes(data))))
     await link.write_gatt_char(NUS_RX, START_COMMAND, response=True)
     last = clock()
     while True:
         try:
-            data = await asyncio.wait_for(queue.get(), POLL_S)
+            received_at, data = await asyncio.wait_for(queue.get(), POLL_S)
         except asyncio.TimeoutError:
             if link.disconnected.is_set():
                 result.disconnected_by_beacon = True
@@ -245,7 +248,7 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
             continue
         lines = parse_payload(flag, payload, bytes([flag]) + payload)
         if lines:
-            write(flag, payload, lines)
+            write(flag, payload, lines, received_at)
         if flag == DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE:
             result.uptime_s = int(lines[0].split(": ")[1])
             result.reported_contacts = int(lines[1].split(": ")[1])

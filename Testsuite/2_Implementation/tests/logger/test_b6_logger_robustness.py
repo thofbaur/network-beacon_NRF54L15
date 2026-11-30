@@ -6,6 +6,7 @@ the disk fails. See 1_Specification/B_logger.md.
 from __future__ import annotations
 
 from datetime import datetime as real_datetime
+from datetime import timezone
 
 import pytest
 
@@ -40,12 +41,15 @@ class ScriptedInput:
         self.closed = True
 
 
-def run(log, tmp_path, chunks, end=KeyboardInterrupt, monkeypatch=None):
+def run(log, tmp_path, chunks, end=KeyboardInterrupt, monkeypatch=None, clock=None):
     source = ScriptedInput(log, chunks, end)
     out = log.LogOutput(tmp_path)
     if monkeypatch:
         monkeypatch.setattr(log.time, "sleep", lambda s: None)
-    log.run_logger(source, log.MessageParser(), out)
+    if clock is None:
+        log.run_logger(source, log.MessageParser(), out)
+    else:
+        log.run_logger(source, log.MessageParser(), out, clock=clock)
     return source, out
 
 
@@ -66,25 +70,26 @@ def test_b6_idle_reads_do_not_end_capture(log, tmp_path, monkeypatch):
 
 
 def test_b6_capture_across_midnight_keeps_correct_dates(log, tmp_path, monkeypatch):
-    times = iter(
-        [
-            real_datetime(2026, 8, 15, 23, 59, 59),  # file name
-            real_datetime(2026, 8, 15, 23, 59, 59),  # first message
-            real_datetime(2026, 8, 16, 0, 0, 1),  # second message
-        ]
-    )
-
-    class SteppingDatetime(real_datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return next(times)
-
-    monkeypatch.setattr(log, "datetime", SteppingDatetime)
+    # One clock reading per read() of the capture loop (S5: on arrival).
+    times = iter([real_datetime(2026, 8, 15, 23, 59, 59).timestamp(),
+                  real_datetime(2026, 8, 16, 0, 0, 1).timestamp()])
     good = frames.raw_frame(4, frames.connect_status(0))
-    _, out = run(log, tmp_path, [good, good], monkeypatch=monkeypatch)
+    _, out = run(log, tmp_path, [good, good], monkeypatch=monkeypatch, clock=lambda: next(times))
     rows = out.path.read_text(encoding="utf-8").splitlines()
-    assert rows[0].startswith("2026-08-15 23:59:59,")
-    assert rows[1].startswith("2026-08-16 00:00:01,")
+    assert rows[0].startswith("2026-08-15T23:59:59.000")
+    assert rows[1].startswith("2026-08-16T00:00:01.000")
+
+
+def test_b6_stamp_is_the_arrival_of_the_last_byte(log, tmp_path, monkeypatch):
+    """S5: a frame split over two reads is stamped with the time of the read
+    that completed it; the next frame with the time of its own read, even
+    when both are written in the same loop pass."""
+    t0 = real_datetime(2026, 11, 17, 14, 3, 25, 0).timestamp()
+    times = iter([t0, t0 + 0.123, t0 + 0.456])
+    good = frames.raw_frame(4, frames.connect_status(0))
+    _, out = run(log, tmp_path, [good[:3], good[3:], good], monkeypatch=monkeypatch, clock=lambda: next(times))
+    rows = out.path.read_text(encoding="utf-8").splitlines()
+    assert [r.split(",", 1)[0][11:23] for r in rows] == ["14:03:25.123", "14:03:25.456"]
 
 
 def test_b6_lost_port_keeps_already_written_lines(log, tmp_path, monkeypatch):

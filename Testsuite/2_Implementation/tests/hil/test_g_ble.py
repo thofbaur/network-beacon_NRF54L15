@@ -463,7 +463,7 @@ def test_g15_reset_keeps_every_full_block(lab, nearby):
     assert result.finished
 
 
-STATION_LINE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},ID: (\d+),(.*)$")
+STATION_LINE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2},ID: (\d+),(.*)$")  # format v2 (S5)
 STATION_CONTACT = re.compile(r"^ID2: (\d+), Timer: (\d+), RSSI: (-\d+)$")
 
 

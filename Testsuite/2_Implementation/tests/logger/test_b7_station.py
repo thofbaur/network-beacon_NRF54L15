@@ -15,7 +15,7 @@ import pytest
 import frames
 from repo import dsa_station
 
-LINE_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},ID: (\d{1,3}),(.+)$")
+LINE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2},ID: (\d{1,3}),(.+)$")
 
 
 @pytest.fixture(scope="module")
@@ -523,3 +523,26 @@ def test_b7_log_file_format_and_sync(st, tmp_path):
     assert len(lines) == 10
     assert all(LINE_RE.match(line) and LINE_RE.match(line).group(1) == "7" for line in lines)
     assert lines[0].endswith(",Status: 32") and lines[-1].endswith(",Transfer complete. Disconnecting")
+
+
+def test_b7_messages_carry_their_arrival_time(st, tmp_path, monkeypatch):
+    """S5: the station stamps every notification in the BLE callback, before
+    the queue, the parsing and the write; the Status line at the connect.
+    With a clock that advances on every reading, each message carries the
+    reading taken at its arrival, not one taken when it was written."""
+    ticks = iter(range(1_000_000, 2_000_000))
+    monkeypatch.setattr(st.time, "time", lambda: float(next(ticks)))
+
+    class StampOutput(FakeOutput):
+        def __init__(self, events):
+            super().__init__(events)
+            self.stamps = []
+
+        def write_message(self, message):
+            super().write_message(message)
+            self.stamps.append(message.received_at)
+
+    out = StampOutput(Events())
+    asyncio.run(st.read_beacon(FakeLink(Events(), transfer(2)), advert(st, 7), out, idle_timeout=1.0))
+    assert out.stamps and all(s is not None for s in out.stamps)
+    assert out.stamps == sorted(set(out.stamps)), "one reading per message, in arrival order"

@@ -101,7 +101,7 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 
 | | |
 |---|---|
-| What is tested | `LogOutput` writes `<YYYY-mm-dd HH:MM:SS>,ID: <id>,<decoded line>` with LF endings to `dsa_YYYYMMDD_HHMM.log`. |
+| What is tested | `LogOutput` writes log format v2 (S5) `<YYYY-mm-ddTHH:MM:SS.mmm+hh:mm>,ID: <id>,<decoded line>` (local time, milliseconds, UTC offset) with LF endings to `dsa_YYYYMMDD_HHMM.log`; the stamp is the message's arrival time when it has one. |
 | Reference input | Frames from beacon 48: TCV (10, 1, 3000), DATA (5, 9, 70), `finished` → 5 decoded lines |
 | Implementation | `2_Implementation/tests/logger/test_b4_log_output.py` |
 | Automated | ✅ every commit |
@@ -114,7 +114,9 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b4_missing_output_folder_is_created` | Output folder `new/day` that does not exist yet | Folder created, 5 lines written (no `FileNotFoundError` at start). |
 | `test_b4_lines_are_flushed_per_message` | Reference frames, file not closed | 5 lines readable on disk. |
 | `test_b4_write_without_open_raises` | `write_message()` before `open()` | `RuntimeError`. |
-| `test_b4_timestamp_is_wall_clock` | Clock fixed at 2026-08-15 22:00:01 | File `dsa_20260815_2200.log`, lines start `2026-08-15 22:00:01,ID: 48,`. |
+| `test_b4_timestamp_is_wall_clock` | Clock fixed at 2026-08-15 22:00:01.250, messages without arrival time | File `dsa_20260815_2200.log`, lines start `2026-08-15T22:00:01.250<local offset>,ID: 48,`. |
+| `test_b4_timestamp_round_trips_through_the_summer_time_end` | `format_timestamp()` at 5 instants from 30 min before to 1 h after 2026-10-25 01:00 UTC (end of summer time in Europe) | The local-time stamp with offset; parsed back the same instant within 1 ms; 30 min before and after give different stamps. |
+| `test_b4_arrival_time_is_written_not_the_write_time` | Status frame fed with arrival time 14:03:25.123, written with the clock 5 s later | `received_at` set; the line carries 14:03:25.123. |
 
 ---
 
@@ -148,7 +150,8 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 |---|---|---|
 | `test_b6_base_reboot_mid_frame_resyncs` | First 7 bytes of a DATA frame, `00 00 "*** Booting nRF Connect SDK ***\r\n"`, the full frame twice | 2 log lines; input closed. |
 | `test_b6_idle_reads_do_not_end_capture` | `b""`, `b""`, frame, `b""`, frame | 2 log lines. |
-| `test_b6_capture_across_midnight_keeps_correct_dates` | Clock 2026-08-15 23:59:59 then 2026-08-16 00:00:01; two frames | Lines dated 15th and 16th. |
+| `test_b6_capture_across_midnight_keeps_correct_dates` | Clock 2026-08-15 23:59:59 then 2026-08-16 00:00:01, one reading per read; two frames | Lines dated 15th and 16th. |
+| `test_b6_stamp_is_the_arrival_of_the_last_byte` | A frame split over two reads (clock +0, +0.123 s), a second frame (+0.456 s) | Stamps 14:03:25.123 and .456: the read that completed each frame (S5). |
 | `test_b6_lost_port_keeps_already_written_lines` | Two frames, then `OSError` | 2 lines on disk, `OSError` raised, input closed. |
 | `test_b6_lost_port_is_reported_as_error` | `main([])` with one frame then `OSError` | Return code 1. **Fails today:** unhandled `OSError`. |
 | `test_b6_disk_write_failure_is_not_silent` | One frame; `write_message` raises `OSError(28, "No space left on device")` | `OSError` raised, input closed. |
@@ -238,3 +241,4 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_command_http_routes` | Real server: GET `/api/control`; POST send without header, with 7 parameters, with a wrong body, valid; POST stop | Fingerprint `be45cb26`, beacons, table; 403; 400 (at most 6); 400; version 1, beacon 5 behind, on the air; stopped, nothing on the air. |
 | `test_b7_command_page_uses_the_control_routes` | `station_gui.html` | Uses `/api/control`, `/api/control/send`, `/api/control/stop`. |
 | `test_b7_log_file_format_and_sync` | A readout into the real `LogOutput` | 10 lines in the B4 format with ID 7. |
+| `test_b7_messages_carry_their_arrival_time` | A readout with a clock that advances on every reading | Every message has `received_at`, one reading each, in arrival order (S5: stamped in the callback, not at the write). |

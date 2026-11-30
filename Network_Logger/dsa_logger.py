@@ -9,10 +9,10 @@ import re
 import sys
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 
 DEFAULT_UART_PORT = "COM11"
@@ -189,6 +189,18 @@ class ParsedMessage:
     flag_name: str
     payload: bytes
     output_lines: tuple[str, ...]
+    # Arrival time (time.time()) of the message's last byte (S5): set by
+    # MessageParser.feed(received_at=...) and by the laptop station, so a slow
+    # writer cannot shift the time stamp. None: the time of writing.
+    received_at: Optional[float] = None
+
+
+def format_timestamp(epoch_s: float) -> str:
+    """Log time stamp of format v2 (S5): local time with milliseconds and
+    its UTC offset, e.g. 2026-11-17T14:03:25.123+01:00. The offset is that of
+    the instant itself, so the repeated hour at the end of summer time stays
+    unambiguous."""
+    return datetime.fromtimestamp(epoch_s, tz=timezone.utc).astimezone().isoformat(timespec="milliseconds")
 
 
 class MessageParser:
@@ -207,7 +219,9 @@ class MessageParser:
         self.omit_timestamped_lines = omit_timestamped_lines
         self._buffer = bytearray()
 
-    def feed(self, data: bytes) -> Iterable[ParsedMessage]:
+    def feed(self, data: bytes, received_at: Optional[float] = None) -> Iterable[ParsedMessage]:
+        """received_at: when data was read (time.time()); every message
+        completed by data gets it (S5)."""
         self._buffer.extend(data)
 
         while True:
@@ -227,6 +241,8 @@ class MessageParser:
                 break
             parsed_message, should_emit = parse_result
             if should_emit:
+                if received_at is not None:
+                    parsed_message = replace(parsed_message, received_at=received_at)
                 yield parsed_message
 
     def flush(self) -> Optional[ParsedMessage]:
@@ -401,10 +417,12 @@ class MessageParser:
 
 
 class LogOutput:
-    """Timestamped parsed-message output."""
+    """Timestamped parsed-message output, log format v2 (S5):
+    `<local time with ms and UTC offset>,ID: <id>,<decoded line>`."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, clock: Callable[[], float] = time.time) -> None:
         self.directory = directory
+        self.clock = clock  # for messages without an arrival time
         self.path = directory / f"dsa_{datetime.now().strftime('%Y%m%d_%H%M')}.log"
         self._file = None
 
@@ -418,7 +436,7 @@ class LogOutput:
         if self._file is None:
             raise RuntimeError("Log output is not open.")
 
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        timestamp = format_timestamp(message.received_at if message.received_at is not None else self.clock())
         for line in message.output_lines:
             self._file.write(f"{timestamp},ID: {message.beacon_id},{line}\n")
         self._file.flush()
@@ -552,6 +570,7 @@ def run_logger(
     input_source: InputSource,
     parser: MessageParser,
     output: LogOutput,
+    clock: Callable[[], float] = time.time,
 ) -> None:
     input_source.open()
     output.open()
@@ -560,11 +579,12 @@ def run_logger(
         print(f"Logging to {output.path}")
         while True:
             data = input_source.read()
+            received_at = clock()  # on arrival, before parsing and writing (S5)
             if not data:
                 time.sleep(IDLE_SLEEP_SECONDS)
                 continue
 
-            for message in parser.feed(data):
+            for message in parser.feed(data, received_at):
                 output.write_message(message)
     except KeyboardInterrupt:
         trailing_message = parser.flush()

@@ -9,9 +9,18 @@ fixes B8).
   before it is acknowledged to the beacon. A batch without an ack stays on
   the beacon and comes with its next readout.
 - Log file and line format are those of `dsa_logger.py`
-  (`dsa_YYYYmmdd_HHMM.log`, `<date time>,ID: <id>,<line>`). The station
+  (`dsa_YYYYmmdd_HHMM.log`, `<time stamp>,ID: <id>,<line>`). The station
   imports the decoder and the log writer from `../Network_Logger`, so keep
   both folders next to each other.
+- **Log format v2 (Release 2.0, S5):** the time stamp is the local time
+  with milliseconds and its UTC offset, e.g.
+  `2026-11-17T14:03:25.123+01:00,ID: 48,ID2: 5, Timer: 9, RSSI: -70`
+  (ISO 8601). It is taken when the data arrives: the station stamps each
+  notification in the Bluetooth callback, `dsa_logger.py` each read from
+  the serial line, so a slow write cannot shift it. The offset keeps the
+  repeated hour at the end of summer time unambiguous. Logs of 1.x have
+  `2026-08-15 22:00:01` (seconds, no offset): postprocessing has to read
+  both.
 - Up to `--parallel` beacons (default 3) are read out at the same time
   (Release 2.0, S23): with many beacons in range one link cannot keep up.
   They write into the same log file; every line carries its beacon ID, and

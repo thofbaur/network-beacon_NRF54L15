@@ -1,5 +1,7 @@
 """B4 - dsa_logger.LogOutput writes the line format that downstream
-processing parses: '<YYYY-mm-dd HH:MM:SS>,ID: <id>,<decoded line>'.
+processing parses, format v2 (S5):
+'<YYYY-mm-ddTHH:MM:SS.mmm+hh:mm>,ID: <id>,<decoded line>' (local time with
+milliseconds and its UTC offset).
 See 1_Specification/B_logger.md.
 """
 
@@ -7,13 +9,14 @@ from __future__ import annotations
 
 import re
 from datetime import datetime as real_datetime
+from datetime import timezone
 
 import pytest
 
 import frames
 from repo import dsa_logger
 
-LINE_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},ID: (\d{1,3}),(.+)$")
+LINE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2},ID: (\d{1,3}),(.+)$")
 
 
 @pytest.fixture(scope="module")
@@ -92,6 +95,16 @@ def test_b4_write_without_open_raises(log, tmp_path):
         out.write_message(msg)
 
 
+def local_prefix(epoch_s: float) -> str:
+    """Expected stamp in the machine's zone, without relying on the code
+    under test: local time, milliseconds, offset +hh:mm."""
+    d = real_datetime.fromtimestamp(epoch_s, tz=timezone.utc).astimezone()
+    off = int(d.utcoffset().total_seconds()) // 60
+    sign = "+" if off >= 0 else "-"
+    return (d.strftime("%Y-%m-%dT%H:%M:%S") + f".{d.microsecond // 1000:03d}"
+            + f"{sign}{abs(off) // 60:02d}:{abs(off) % 60:02d}")
+
+
 def test_b4_timestamp_is_wall_clock(log, tmp_path, monkeypatch):
     class FixedDatetime(real_datetime):
         @classmethod
@@ -99,9 +112,38 @@ def test_b4_timestamp_is_wall_clock(log, tmp_path, monkeypatch):
             return cls(2026, 8, 15, 22, 0, 1)
 
     monkeypatch.setattr(log, "datetime", FixedDatetime)
-    out = log.LogOutput(tmp_path)
+    epoch = real_datetime(2026, 8, 15, 22, 0, 1, 250_000).timestamp()
+    out = log.LogOutput(tmp_path, clock=lambda: epoch)
     out.open()
     write_transfer(log, out)
     out.close()
     assert out.path.name == "dsa_20260815_2200.log"
-    assert out.path.read_text(encoding="utf-8").startswith("2026-08-15 22:00:01,ID: 48,")
+    text = out.path.read_text(encoding="utf-8")
+    assert text.startswith(local_prefix(epoch) + ",ID: 48,")
+    assert text.startswith("2026-08-15T22:00:01.250")
+
+
+def test_b4_timestamp_round_trips_through_the_summer_time_end(log):
+    """S5: the stamp names the instant unambiguously, also in the repeated
+    hour at the end of summer time (Europe: 2026-10-25 01:00 UTC): parsed
+    back it gives the same instant to the millisecond."""
+    end = real_datetime(2026, 10, 25, 1, 0, tzinfo=timezone.utc).timestamp()
+    for epoch in (end - 1800.123, end - 0.001, end, end + 1800.5, end + 3599.999):
+        stamp = log.format_timestamp(epoch)
+        assert stamp == local_prefix(epoch)
+        assert abs(real_datetime.fromisoformat(stamp).timestamp() - epoch) < 0.001
+    first, second = log.format_timestamp(end - 1800), log.format_timestamp(end + 1800)
+    assert first != second
+
+
+def test_b4_arrival_time_is_written_not_the_write_time(log, tmp_path):
+    """S5: a message carrying its arrival time is stamped with it, however
+    late it is written."""
+    arrival = real_datetime(2026, 11, 17, 14, 3, 25, 123_000).timestamp()
+    out = log.LogOutput(tmp_path, clock=lambda: arrival + 5.0)
+    out.open()
+    message = next(iter(log.MessageParser().feed(frames.raw_frame(48, frames.connect_status(0)), arrival)))
+    assert message.received_at == arrival
+    out.write_message(message)
+    out.close()
+    assert out.path.read_text(encoding="utf-8") == local_prefix(arrival) + ",ID: 48,Status: 0\n"
