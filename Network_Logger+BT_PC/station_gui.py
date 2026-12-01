@@ -22,6 +22,14 @@ sees every beacon in range. A beacon is never on two links at once and is
 read again only from an advertisement received after its last readout
 ended (as dsa_station.run_station).
 
+Parameter sets (page Control, Q10 content, Q17 transport) go over command
+connections of their own, never inside a readout: while a rollout runs,
+every beacon in range whose advertised set version is not the active one
+gets a short connection (dsa_command.send_set). Command connections take
+free links first, readouts the rest; a beacon is never in a readout and a
+command connection at the same time, and after either it waits for its next
+advertisement. Rollouts run whether or not the readout is started.
+
 The HTTP server is part of the standard library's asyncio (no extra
 package) and listens on 127.0.0.1 only. Requests that change something must
 be POSTs with the header X-DSA-Station (a web page from elsewhere cannot
@@ -104,6 +112,16 @@ class Active:
     task: Optional[asyncio.Task] = field(default=None, repr=False)
 
 
+@dataclass
+class CommandActive:
+    """A command connection: one parameter set to one beacon (Q17)."""
+
+    advert: ds.Advert
+    version: dc.Version
+    started: float
+    task: Optional[asyncio.Task] = field(default=None, repr=False)
+
+
 class StationController:
     """Settings, start / stop and the readouts (Q15). `run()` keeps the scan
     open and starts readouts while the station is running; the HTTP side
@@ -129,6 +147,8 @@ class StationController:
         self.seen: dict[int, Seen] = {}
         self.active: dict[int, Active] = {}
         self.ended_at: dict[int, float] = {}  # clock() when the last readout (or attempt) ended
+        self.commanding: dict[int, CommandActive] = {}  # command connections (Q17)
+        self.command_ended_at: dict[int, float] = {}
         self.retry_at: dict[int, float] = {}
         self.finished: deque[tuple[str, str]] = deque(maxlen=FINISHED_KEPT)
         self.done: list[tuple[float, int]] = []  # (clock, contacts) of ended readouts, for the rate
@@ -162,11 +182,15 @@ class StationController:
     async def close(self) -> None:
         self._closed.set()
         self.stop(now=True)
+        for c in self.commanding.values():
+            if c.task is not None:
+                c.task.cancel()
         tasks = [a.task for a in self.active.values() if a.task is not None]
+        tasks += [c.task for c in self.commanding.values() if c.task is not None]
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         if self.command is not None:
-            self.command.close()  # stops advertising; not resumed at the next start
+            self.command.close()
         self.state.flush()
 
     # ---- decisions ------------------------------------------------------
@@ -176,6 +200,10 @@ class StationController:
         a, cfg = s.advert, self.settings
         if a.beacon_id in self.active:
             return "reading"
+        if a.beacon_id in self.commanding:
+            return "receiving its parameter set"
+        if s.at <= self.command_ended_at.get(a.beacon_id, float("-inf")):
+            return "parameter set sent, waiting for its next advertisement"
         if a.name not in cfg.names:
             return f"type {a.name} not selected"
         if cfg.mode == "ids" and a.beacon_id not in cfg.ids:
@@ -210,9 +238,60 @@ class StationController:
         if self.started_at is not None and now - self.started_at < self.collect_s:
             return
         for s in self.candidates(now):
-            if len(self.active) >= self.settings.parallel:
+            if self.links_busy() >= self.settings.parallel:
                 break
             self._start(s.advert, now)
+
+    def links_busy(self) -> int:
+        return len(self.active) + len(self.commanding)
+
+    def command_candidates(self, now: Optional[float] = None) -> list[tuple[Seen, dc.Version]]:
+        """Beacons in range that get their parameter set now (Q17),
+        strongest first."""
+        if self.command is None:
+            return []
+        now = self.clock() if now is None else now
+        out = []
+        for s in sorted(self.in_range(now), key=lambda s: -s.advert.rssi):
+            a = s.advert
+            if a.beacon_id in self.active or a.beacon_id in self.commanding:
+                continue
+            if s.at <= max(self.command_ended_at.get(a.beacon_id, float("-inf")),
+                           self.ended_at.get(a.beacon_id, float("-inf"))):
+                continue  # wait for its next advertisement
+            row = self.state.rows.get(a.beacon_id, {})
+            version = self.command.want(a.beacon_id, a.name, a.param_version, bool(row.get("deactivated")), now)
+            if version is not None:
+                out.append((s, version))
+        return out
+
+    def dispatch_commands(self) -> None:
+        """Command connections take free links first (they are short)."""
+        now = self.clock()
+        for s, version in self.command_candidates(now):
+            if self.links_busy() >= self.settings.parallel:
+                break
+            c = CommandActive(s.advert, version, now)
+            self.commanding[s.advert.beacon_id] = c
+            self.command.started(s.advert.beacon_id, version)
+            c.task = asyncio.create_task(self._command(c))
+
+    async def _command(self, c: CommandActive) -> None:
+        advert = c.advert
+        try:
+            async with self.link_factory(advert.device) as link:
+                result = await dc.send_set(link, self.command.key, c.version.beacon_type, c.version.version,
+                                           c.version.values)
+        except asyncio.CancelledError:
+            self.command.finished(advert.beacon_id, c.version, error=RuntimeError("station closed"))
+            raise
+        except Exception as exc:  # noqa: BLE001 - bleak/OS errors, no answer: tried again later
+            self._note(self.command.finished(advert.beacon_id, c.version, error=exc))
+        else:
+            self._note(self.command.finished(advert.beacon_id, c.version, result=result))
+        finally:
+            self.commanding.pop(advert.beacon_id, None)
+            self.command_ended_at[advert.beacon_id] = self.clock()
 
     # ---- scan and readouts ----------------------------------------------
     def on_advert(self, device, adv) -> None:
@@ -269,9 +348,8 @@ class StationController:
                 async with factory(self.on_advert):
                     self.scanner_error = None
                     while not self._closed.is_set():
+                        self.dispatch_commands()
                         self.dispatch()
-                        if self.command is not None:
-                            self.command.tick()
                         try:
                             await asyncio.wait_for(self._closed.wait(), self.tick_s)
                         except asyncio.TimeoutError:
@@ -306,6 +384,9 @@ class StationController:
             row["order"] = order.get(row["id"])
         self.done = [d for d in self.done if now - d[0] <= 600]
         link_rate = sum(x["rate"] for x in active)
+        commands = [{"id": c.advert.beacon_id, "type": c.advert.name, "version": c.version.version,
+                     "elapsed_s": round(now - c.started, 1)}
+                    for c in sorted(self.commanding.values(), key=lambda x: x.started)]
         return {
             "mode": self.mode,
             "settings": asdict(self.settings),
@@ -316,9 +397,10 @@ class StationController:
             "collecting": self.mode == "running" and self.started_at is not None
             and now - self.started_at < self.collect_s,
             "active": active,
+            "commands": commands,
             "in_range": rows,
             "finished": list(self.finished)[:50],
-            "load": {"in_range": len(rows), "to_read": len(order), "links_busy": len(active),
+            "load": {"in_range": len(rows), "to_read": len(order), "links_busy": self.links_busy(),
                      "links": self.settings.parallel, "contacts_per_s_now": link_rate,
                      "contacts_last_10_min": sum(c for _t, c in self.done)},
         }
@@ -347,7 +429,8 @@ class StationController:
             rows.append({"id": beacon_id, "type": row.get("type", ""),
                          "version": int(version) if version.isdigit() else None,
                          "rssi": s.advert.rssi if s else None, "last_seen": row.get("last_seen", ""),
-                         "deactivated": row.get("deactivated", "")})
+                         "deactivated": row.get("deactivated", ""),
+                         "command": self.command.beacon_state(beacon_id)})
         data["beacons"] = rows
         return data
 
@@ -522,8 +605,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def make_command(output_dir: Path, key_file: Path, beacons: Callable[[], list[dc.BeaconView]],
-                 publisher: Any = None) -> dc.CommandController:
+def make_command(output_dir: Path, key_file: Path,
+                 beacons: Callable[[], list[dc.BeaconView]]) -> dc.CommandController:
     log = dc.CommandLog(output_dir)
     log.load()
     key, key_error = None, None
@@ -533,8 +616,7 @@ def make_command(output_dir: Path, key_file: Path, beacons: Callable[[], list[dc
         key_error = f"no fleet key at {key_file}: sending is not possible"
     except (OSError, ValueError) as exc:
         key_error = f"fleet key not readable: {exc}"
-    return dc.CommandController(log, key, publisher if publisher is not None else dc.default_publisher(),
-                                beacons, key_error=key_error)
+    return dc.CommandController(log, key, beacons, key_error=key_error)
 
 
 def main(argv: list[str]) -> int:

@@ -18,6 +18,7 @@
 #include "common_include.h"
 #include "eco_log.h"
 #include "network.h"
+#include "param_set.h"
 #include "self_report.h"
 
 #define NUS_ATT_NOTIFY_HEADER_LEN 3
@@ -53,12 +54,37 @@ static uint8_t nus_ack_wait_domain;
 static uint8_t nus_ack_wait_count;
 static bool nus_ack_wait_active;
 
+/* Q17: a connection is a readout ("st") or a command connection ("pn",
+ * "ps"), fixed by its first command, never both.
+ */
+enum link_kind {
+	LINK_NONE,
+	LINK_READOUT,
+	LINK_COMMAND,
+};
+static enum link_kind link_kind;
+
+/* Answers of a command connection (challenge, result), sent from the
+ * transfer work queue: nus_send_confirmed() waits for the sent callback,
+ * which the BT RX thread delivers. The challenge is made there too
+ * (len 0 = "make a challenge"): bt_rand() may need the controller, which
+ * must not be waited for in the BT RX thread.
+ */
+#define PARAM_TX_MAX_LEN (2 + PARAM_SET_CHALLENGE_LEN)
+struct param_tx {
+	uint8_t len;
+	uint8_t data[PARAM_TX_MAX_LEN];
+};
+K_MSGQ_DEFINE(param_tx_msgq, sizeof(struct param_tx), 2, 1);
+
 static void transfer_work_handler(struct k_work *work);
+static void param_tx_work_handler(struct k_work *work);
 static void nus_idle_timeout_handler(struct k_work *work);
 static void nus_finish_timeout_handler(struct k_work *work);
 static void disconnect_nus_connection(struct bt_conn *conn);
 
 static K_WORK_DEFINE(transfer_work, transfer_work_handler);
+static K_WORK_DEFINE(param_tx_work, param_tx_work_handler);
 static K_WORK_DELAYABLE_DEFINE(nus_idle_timeout_work, nus_idle_timeout_handler);
 static K_WORK_DELAYABLE_DEFINE(nus_finish_timeout_work, nus_finish_timeout_handler);
 static K_SEM_DEFINE(nus_sent_sem, 0, 1);
@@ -725,10 +751,87 @@ static int send_eco_log(struct bt_conn *conn)
 }
 
 
+static void param_tx_queue(const uint8_t *data, uint8_t len)
+{
+	struct param_tx tx = { .len = len };
+
+	if (len > 0) {
+		memcpy(tx.data, data, len);
+	}
+	if (k_msgq_put(&param_tx_msgq, &tx, K_NO_WAIT)) {
+		printk("Parameter answer dropped: queue full\n");
+		return;
+	}
+	k_work_submit_to_queue(&transfer_work_q, &param_tx_work);
+}
+
+static void param_tx_result(uint8_t code, uint8_t version, uint8_t detail)
+{
+	const uint8_t answer[] = { DSA_NUS_FLAG_PARAM, 'R', code, version, detail };
+
+	param_tx_queue(answer, sizeof(answer));
+}
+
+/* param_set.c's callback, on the storage work queue. */
+static void param_set_done(const uint8_t result[PARAM_SET_RESULT_LEN])
+{
+	param_tx_result(result[0], result[1], result[2]);
+}
+
+static void param_tx_work_handler(struct k_work *work)
+{
+	struct param_tx tx;
+	struct bt_conn *conn;
+	int err;
+
+	ARG_UNUSED(work);
+
+	while (k_msgq_get(&param_tx_msgq, &tx, K_NO_WAIT) == 0) {
+		if (tx.len == 0) {
+			tx.data[0] = DSA_NUS_FLAG_PARAM;
+			tx.data[1] = 'N';
+			if (param_set_challenge_new(&tx.data[2])) {
+				continue; /* logged; the station times out */
+			}
+			tx.len = 2 + PARAM_SET_CHALLENGE_LEN;
+		}
+		k_mutex_lock(&nus_state_lock, K_FOREVER);
+		conn = current_conn ? bt_conn_ref(current_conn) : NULL;
+		k_mutex_unlock(&nus_state_lock);
+		if (!conn) {
+			continue;
+		}
+		err = nus_send_confirmed(conn, tx.data, tx.len);
+		if (err) {
+			printk("Failed to send parameter answer (err %d)\n", err);
+		}
+		bt_conn_unref(conn);
+	}
+}
+
+/* "pn" / "ps" + set (Q17). Returns false if the connection is a readout. */
+static bool command_connection(void)
+{
+	bool readout;
+
+	k_mutex_lock(&nus_state_lock, K_FOREVER);
+	readout = link_kind == LINK_READOUT;
+	if (!readout) {
+		link_kind = LINK_COMMAND;
+	}
+	k_mutex_unlock(&nus_state_lock);
+	if (readout) {
+		printk("Parameter command in a readout connection: busy\n");
+		param_tx_result(PARAM_RESULT_BUSY, param_set_version(), 0);
+	}
+	return !readout;
+}
+
 static void nus_received(struct bt_conn *conn, const uint8_t *const data, uint16_t len)
 {
 	bool already_active = false;
 	bool notifications_disabled = false;
+	bool command_link = false;
 
 	nus_idle_timeout_refresh();
 
@@ -738,18 +841,42 @@ static void nus_received(struct bt_conn *conn, const uint8_t *const data, uint16
 	       len > 2 ? data[2] : 0,
 	       len > 3 ? data[3] : 0);
 
+	if (len == 2 && memcmp(data, "pn", 2) == 0) {
+		if (command_connection()) {
+			param_tx_queue(NULL, 0); /* the challenge, made in the work queue */
+		}
+		return;
+	}
+
+	if (len >= 2 && memcmp(data, "ps", 2) == 0) {
+		if (!command_connection()) {
+			return;
+		}
+		if (param_set_submit(&data[2], len - 2, param_set_done) == -EBUSY) {
+			param_tx_result(PARAM_RESULT_BUSY, param_set_version(), 0);
+		}
+		return;
+	}
+
 	if (len == 2 && memcmp(data, "st", 2) == 0) {
 		k_mutex_lock(&nus_state_lock, K_FOREVER);
-		if (transfer_active) {
+		if (link_kind == LINK_COMMAND) {
+			command_link = true;
+		} else if (transfer_active) {
 			already_active = true;
 		} else if (!nus_notifications_enabled || current_conn != conn) {
 			notifications_disabled = true;
 		} else {
 			transfer_active = true;
 			transfer_conn = bt_conn_ref(conn);
+			link_kind = LINK_READOUT;
 		}
 		k_mutex_unlock(&nus_state_lock);
 
+		if (command_link) {
+			printk("Readout start ignored in a command connection\n");
+			return;
+		}
 		if (already_active) {
 			printk("NUS transfer already active, ignoring start command\n");
 			return;
@@ -893,7 +1020,9 @@ static void connected(struct bt_conn *conn, uint8_t err)
 	old_conn = current_conn;
 	current_conn = bt_conn_ref(conn);
 	nus_notifications_enabled = false;
+	link_kind = LINK_NONE;
 	k_mutex_unlock(&nus_state_lock);
+	param_set_challenge_clear();
 
 	if (old_conn) {
 		printk("Replacing previous connection reference\n");
@@ -923,12 +1052,14 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	}
 
 	nus_notifications_enabled = false;
+	link_kind = LINK_NONE;
 	if (transfer_conn) {
 		queued_transfer_ref = transfer_conn;
 		transfer_conn = NULL;
 		transfer_active = false;
 	}
 	k_mutex_unlock(&nus_state_lock);
+	param_set_challenge_clear();
 
 	k_work_cancel_delayable(&nus_finish_timeout_work);
 	nus_idle_timeout_cancel();

@@ -486,6 +486,10 @@ readout time; not done.
 
 ## 2026-11-28: Parameter Sets From The Laptop, Signed, Versioned Per Type (Q10)
 
+Transport replaced on 2026-11-30 by command connections (Q17, below):
+content, complete sets, versions, types and the fleet key stay; the
+advertised format, the scan path and the 6-parameter limit are gone.
+
 The beacon no longer takes `DSZ` commands. Settings come from the laptop
 station as **parameter sets**: one legacy advertisement without a name,
 manufacturer data `FF FF | C1 | version | type | 0-6 triples | MAC (6)`
@@ -528,3 +532,60 @@ supported (decided 2026-11-28, no fragments).
   (current check in the I class).
 - Receivers accept 3 or more manufacturer bytes (DK Base, laptop station).
   A mixed fleet with 1.x beacons is not supported.
+
+## 2026-11-30: Parameter Sets Over A Command Connection (Q17)
+
+The laptop station sends a set over a short connection of its own instead
+of advertising it. Reasons: an advertising carrier exists on Windows only
+(macOS cannot advertise manufacturer data, Windows refuses names and
+service UUIDs: bench 2026-11-30, `Release 2.0.md` 6.6), the "Share across
+devices" condition disappears, every beacon confirms its set, and a set is
+no longer limited to one advertisement. The advertised path is removed
+(decided 2026-11-30): `param_set_offer()` and the scan path, the station's
+WinRT publisher.
+
+- **Separate connections.** A connection is a readout (`st`) or a command
+  connection (`pn`, `ps`), fixed by its first command (`nus.c`,
+  `link_kind`): `st` in a command connection is ignored with a log line,
+  `pn` / `ps` in a readout connection are answered `busy`. The station
+  never opens both to one beacon and waits for a new advertisement after
+  either.
+- **Challenge.** `pn` gives 8 random bytes (`bt_rand()`, the controller's
+  generator), valid once and only in this connection (cleared at connect
+  and disconnect, used up by any `ps`). The MAC is the first 16 bytes of
+  HMAC-SHA256(fleet key, `"DSA-PS"` + challenge + the set): a recorded set
+  cannot be replayed, the accepted risk of Q10 is gone.
+- **Format.** `ps` + `02 | type | version | count | triples | MAC (16)`,
+  at most 32 triples (116 bytes: one write with MTU 247); answers as NUS
+  notifications with `DSA_NUS_FLAG_PARAM` 0x09: `'N'` + challenge, `'R'` +
+  result + running version + detail (`PARAM_RESULT_*`).
+- **All or nothing.** `radio_check_parameter_set()` checks every triple
+  against the firmware defaults before anything is applied: a parameter
+  twice, an unknown parameter (the `*_RESET_PARAMS` codes included) or an
+  invalid value rejects the whole set; radio values are applied to a copy
+  of the defaults and checked together (scan window above the interval).
+  `led_command_check()`, `network_command_check()`,
+  `motion_command_check()` hold the same ranges as the apply functions.
+  Before, an invalid value was skipped and the rest applied.
+- **Confirmed means saved.** `applied` is sent after the version is
+  stored; `storage` if that failed (the set runs, the version is not kept).
+  The check runs on the storage work queue, the answer goes out on the
+  transfer work queue (`nus_send_confirmed()` waits for the sent callback
+  of the BT RX thread). One set at a time; a second while one is checked
+  is answered `busy`.
+- **Lost answer.** The station connects again later and gets `already
+  running`; the version rule makes a repeat harmless.
+- **Mode change during the connection.** A set is applied while the
+  station is connected; the beacon then cannot start connectable
+  advertising (one connection at most). `radio_apply_mode_locked()` only
+  sets `adv_params` while connected; `radio_recycled()` starts advertising
+  with them after the link (H2 on DK A, 2026-11-30: before this, an eco set
+  left the beacon without advertising until a reset). If the mode changed
+  during the link, `radio_recycled()` applies the whole mode again
+  (advertising first, then scanning, as at boot): a continuous scan started
+  during the link made the bare advertising restart fail (err -13). The
+  same applies to the motion eco override during a readout.
+- Cost: one connection per beacon (bench 2026-11-30: about 1.8 s; G21
+  keeps the reference). A whole fleet in range takes minutes instead of
+  one broadcast; a single beacon is faster than before (no scan window,
+  eco mode does not delay it).

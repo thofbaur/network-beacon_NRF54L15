@@ -148,6 +148,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c3_contact_record_encodes_id_uptime_and_rssi_magnitude` | Uptime 0x123456 s + 999 ms; contact id 0xAB at −67 dBm | Exported `AB 12 34 56 43`. |
 | `c3_contact_uptime_is_low_24_bits` | Uptime 0x01000005 s; contact −50 | Timer 5. |
 | `c3_rssi_command_validation` | `P_RSSI_NETWORK=256`, contact −81; `=90`, contact −90; `P_RSSI_LOCATION=300`, location contact −101 | 0; 1; still 1. |
+| `c3_command_check_matches_the_apply_rules` | `network_command_check()`: RSSI 0, 255, 256; location 255, 300; tracking 1, 2; reset; 0x61 | 0, 0, `-EINVAL`; 0, `-EINVAL`; 0, `-EINVAL`; `-ENOENT`; `-ENOENT`; nothing saved (Q17). |
 | `c3_tracking_command_rejects_values_above_1` | `P_TRACKING_ACTIVE=2`; contact −30 | Rejected (logged); contact recorded. |
 | `c3_commit_saves_only_when_parameters_change` | `P_RSSI_NETWORK=80` (default); `=70`; commit without begin | 0 saves; 1 save; still 1. |
 | `c3_reset_command_restores_defaults` | RSSI 40, tracking 0, then `P_NETWORK_RESET_PARAMS` ; contact −80 | Recorded. |
@@ -301,6 +302,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | Case | Input | Expected result |
 |---|---|---|
 | `c8_init_without_sensor_reports_motion_unavailable` | `motion_init()` | Bit 5 set. |
+| `c8_command_check_matches_the_apply_rules` | `motion_command_check()`: active 0, 1, 2; timeout 65535, 0; reset; 0xA5 | 0, 0, `-EINVAL`; 0, `-EINVAL`; `-ENOENT`; `-ENOENT`; nothing saved (Q17). |
 | `c8_active_command_accepts_0_and_1_only` | Active 2; active 1 | 0 saves; then saved active 1. |
 | `c8_timeout_command_rejects_zero` | Timeout 0; 65535 | 0 saves; then saved 65535. |
 | `c8_commit_saves_only_on_change` | Timeout 1800 (default); 60 | 0 saves; 1 save. |
@@ -316,7 +318,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 
 | | |
 |---|---|
-| What is tested | Advertisement content, the scan without accept list (contacts only from known beacons), the parameter-set path from raw advertising reports (routing; signing and versions in C12), radio parameter validation and persistence, eco scanning. |
+| What is tested | Advertisement content, the scan without accept list (contacts only from known beacons), the parameter-set path from `param_set_submit()` (routing, the all-or-nothing check of `radio_check_parameter_set()`; challenge, signing, versions and result codes in C12; a set in an advertisement is ignored, Q17), radio parameter validation and persistence, eco scanning. |
 | Input signals | Own identity = DK address of ID 254; advertising reports via the captured scan callback as raw AD bytes `[len, 0x09, name…][len, 0xFF, manufacturer…]` with an RSSI; parameter sets as the laptop station sends them (`param_set_helper.h`: no name, `FF FF C1 version 'A' (param, HI, LO)… MAC`, signed with the test key, from an address that is not a known beacon; `send_set(p, v)` = the next version with one parameter, `send_empty_set()` = the next version with none); BLE stack errors; `radio_set_eco_override(bool)` (as motion.c calls it); settings record `dsa/radio2` (17 bytes); time |
 | Implementation | `2_Implementation/firmware_unit/tests/test_c9_radio.c` |
 
@@ -337,14 +339,14 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c9_malformed_ad_structures_do_not_crash` | `10 09 'D' 'S' 'A'` (length beyond end); `00 FF 01 02` | No contact, no crash. |
 | `c9_set_resets_every_domain_then_routes_by_parameter_base` | Set v1: `0x21=1, 0x64=70, 0xA2=600` | Each domain first gets its `*_RESET_PARAMS`, then LED (0x21, 1), network (0x64, 70), motion (0xA2, 600); each domain begin/commit once. |
 | `c9_empty_set_resets_every_domain` | Set without parameters | Every domain gets its reset only; version 1. |
-| `c9_set_with_partial_triple_is_ignored` | Signed set v1 with one byte appended | Nothing applied; version 0. |
-| `c9_unknown_parameter_base_is_skipped` | Set `0x40=1, 0x64=70` | Resets, then the network value; `Unknown parameter base 0x40` logged. |
+| `c9_set_with_partial_triple_is_rejected` | Signed set v1 with one byte appended | `malformed`; nothing applied; version 0. |
+| `c9_set_in_an_advertisement_is_ignored` | The Q10 advertised set from an unknown address | Nothing applied; version 0 (sets come over a command connection, Q17). |
+| `c9_unknown_parameter_base_rejects_the_set` | Set `0x40=1, 0x64=70` | `unknown parameter`, detail 0x40; no domain touched; version 0. |
 | `c9_dsz_command_is_ignored` | `DSZ` `[254, 0x64 00 46]` from the laptop and from tag 1 | Nothing applied, no contact. |
-| `c9_set_queue_holds_four_sets` | Sets v1–v5 before the work runs | 4 applied; `Parameter set queue full` logged; version 4. |
 | `c9_version_is_advertised` | Two sets | Manufacturer data 4 bytes, 4th = 2. |
 | `c9_adv_interval_command_applies_and_persists` | `P_ADV_INTERVAL_MS = 1000` | Adv 1600/1600; `dsa/radio2` saved. |
-| `c9_adv_interval_bounds` | 19, 20, 10240, 10241 ms (one set each) | 19 rejected (default 144); 32; 0x4000; 10241 rejected (default 144). |
-| `c9_scan_window_above_interval_is_rejected` | `P_SCAN_WINDOW_MS = 8000` | Window stays 192; not saved. |
+| `c9_adv_interval_bounds` | 19, 20, 10240, 10241 ms (one set each) | 19 rejected (default 144); 32; 0x4000; 10241 rejected with `value`, detail 0x81 (0x4000 stays). |
+| `c9_scan_window_above_interval_is_rejected` | `P_SCAN_WINDOW_MS = 8000` | `value`, detail 0x85 (valid alone, not with the 7000 ms interval); window stays 192; not saved. |
 | `c9_scan_interval_bounds` | 10241, 10240, 100 ms (one set each) | Default 11200; 0x4000; set rejected (below window), 0x4000 kept. |
 | `c9_zero_eco_scan_period_is_rejected` | `P_ECO_SCAN_PERIOD_S = 0` | Not saved. |
 | `c9_next_set_without_the_parameter_restores_default_timing` | Set adv 1000 ms, then a set without parameters | Adv 1600, then 144. |
@@ -353,6 +355,8 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c9_motion_eco_override_scans_in_bursts` | Override on; advance 100 ms; advance 299.999 s; advance 1 ms | Burst 160/160; scan stops after 100 ms; next burst exactly after 300 s; 1 eco enter. |
 | `c9_eco_session_logged_only_on_real_transitions` | Override on, on, off, off | 1 enter, 1 leave; normal scanning restored. |
 | `c9_eco_override_keeps_normal_advertising_interval` | Override on | Adv min 144. |
+| `c9_mode_change_while_connected_leaves_advertising_to_the_restart` | Central connected (advertising off); set `P_SET_RAD_ACTIVE = 0`; set back to high activity; end of the link (`recycled`) | `applied` both; no advertising start during the link, no roll-back; saved; eco session; eco bursts run; the continuous scan starts during the link; at the end the whole mode again: scan stopped, advertising started (normal interval), scan started, `Advertising restarted` (Q17). |
+| `c9_end_of_a_link_without_mode_change_restarts_advertising_only` | A set without radio parameter during the link; end of the link | Advertising started; the scan is not restarted. |
 | `c9_manual_eco_mode_keeps_periodic_scan_bursts` | Set `P_SET_RAD_ACTIVE = 0`; advance 305 s | ≥ 1 new scan start (finding 4). |
 | `c9_manual_eco_mode_can_be_left_by_command` | As above; advance past the first burst, then in 10 ms steps until the next burst scans; `P_SET_RAD_ACTIVE = 1` | Burst within one period; eco leave logged; continuous scan with window 192 (finding 4). |
 | `c9_saved_eco_mode_scans_in_bursts_after_boot` | Stored radio record with mode 0 (eco); boot; advance 305 s | 1 eco enter, LED suspended, eco bit set, burst window 160, ≥ 1 new scan start (finding 4). |
@@ -376,6 +380,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c10_default_is_no_blinking` | Init; advance 60 s | Status LED never set. |
 | `c10_enabled_status_led_blinks_once_per_interval` | Active 1; advance 19.999 s, 1 ms, 30 ms, 20 s | Off, on, off, on. |
 | `c10_interval_command_changes_blink_period` | Interval 5, active 1; advance 5 s | On. |
+| `c10_command_check_matches_the_apply_rules` | `led_command_check()`: LED 1, 2; firework 0, 7; interval 1, 0; reset; 0x29 | 0, `-EINVAL`; 0, `-EINVAL`; 0, `-EINVAL`; `-ENOENT`; `-ENOENT` (Q17). |
 | `c10_command_validation` | Active 2; interval 0; firework 2 | 0 saves. |
 | `c10_parameters_persisted_in_v3_layout` | Interval 300 | Stored `{0, 01 2C, 0}`. |
 | `c10_saved_parameters_loaded_at_init` | Record `{1, 00 07, 0}`; advance 7 s | On. |
@@ -419,12 +424,12 @@ hardware by F1: reads return the stored length, identical writes return 0,
 
 ---
 
-### C12 – Parameter sets: command_auth.c, param_set.c (Release 2.0, Q10)
+### C12 – Parameter sets: command_auth.c, param_set.c (Release 2.0: Q10 content, Q17 transport)
 
 | | |
 |---|---|
-| What is tested | SHA-256 and HMAC-SHA256 against reference values from Python's `hashlib`/`hmac` (RFC 4231); the fleet key fingerprint; a set signed by Python (the same bytes as in D4); format checks, own type only, version rules (higher, same, lower), MAC, the stored version across a reboot, complete sets, the 6-parameter limit, storage failure. |
-| Input signals | Parameter sets from `param_set_helper.h` (test key 00..0f), raw manufacturer data (changed MAC, value, company ID, marker; signed with another key), delivered from the laptop address or a known beacon address; settings save error; reboot (RAM state reset, settings kept). |
+| What is tested | SHA-256 and HMAC-SHA256 against reference values from Python's `hashlib`/`hmac` (RFC 4231); the fleet key fingerprint; a set signed by Python over a challenge (the same bytes as in D4); the challenge (valid once, only the newest, void at the end of the connection, none without random bytes); format checks, own type only, version rules (higher, same, lower), MAC, the all-or-nothing check of every value, the stored version across a reboot, complete sets, the 32-parameter limit, storage failure; every result code. The `pn` / `ps` framing and the separation of readout and command connections in `nus.c` are tested on DK A (G20). |
+| Input signals | `param_set_challenge_new()` (the shim's `bt_rand()`: bytes 10..17, 20..27, …), `param_set_submit()` with sets from `param_set_helper.h` (test key 00..0f) or raw bytes (changed MAC, value, format, count, length, version 0; signed with another key or over an earlier challenge); `param_set_challenge_clear()`; `bt_rand()` error; settings save error; reboot (RAM state reset, settings kept). |
 | Builds | `c12_param_set_dsa` (`CONFIG_BT_DEVICE_NAME "DSA"`) and `c12_param_set_dsl` (`"DSL"`): the own type is the last letter of the name; every case runs in both. |
 | Implementation | `2_Implementation/firmware_unit/tests/test_c12_param_set.c` |
 
@@ -433,19 +438,25 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c12_sha256_matches_reference` | `"abc"`, empty, 1000 × `'a'` | Python's SHA-256. |
 | `c12_hmac_sha256_matches_rfc4231_case_2` | Key `"Jefe"`, `"what do ya want for nothing?"` | `5bdcc146…3843`. |
 | `c12_fingerprint_of_the_test_key` | Boot with the test key | `be45cb26` returned and printed. |
-| `c12_set_signed_by_python_is_checked_like_the_beacon` | `FF FF C1 05 41 64 00 46` + Python's MAC | Helper builds the same bytes; MAC accepted; DSA build runs version 5, DSL build ignores it (type A). |
+| `c12_set_signed_by_python_is_checked_like_the_beacon` | Challenge 10..17; `02 41 05 01 64 00 46` + Python's 16-byte MAC | Helper builds the same bytes; DSA build: `applied`, version 5; DSL build: `other type`, version 0. |
 | `c12_boots_with_version_0` | Boot without a stored version | Version 0, advertised 0. |
-| `c12_set_for_own_type_is_accepted_saved_and_advertised` | Set v7 for the own type | Version 7 run, advertised and stored (`dsa/paramset`); log `Parameter set accepted: <name> version 7`; reset then value. |
-| `c12_set_for_other_type_is_skipped_silently` | Set v7 for the other type | Nothing applied, no log line. |
-| `c12_version_kept_across_a_reboot` | Set v9; reboot; set v9 again | Version 9 after the reboot, advertised; not applied again. |
-| `c12_same_version_is_skipped_silently` | Set v3, then 5 × v3 | Applied once; no further log line. |
-| `c12_lower_version_is_rejected_with_one_log_line` | Set v10, then 2 × v4 | Version stays 10; one `rejected: version 4 lower than 10`. |
-| `c12_wrong_mac_is_rejected` | Last MAC byte flipped | Nothing applied; `rejected: MAC (version 2)`. |
-| `c12_changed_value_breaks_the_mac` | Value 70 → 99, MAC unchanged | Nothing applied. |
-| `c12_set_signed_with_another_key_is_rejected` | MAC with key `AA 00 …` | Nothing applied. |
-| `c12_repeats_reach_the_queue_once` | 5 × the same set before the work runs | Applied once, no `queue full`. |
+| `c12_set_for_own_type_is_applied_saved_advertised_and_confirmed` | Set v7 for the own type | Result `applied`, running 7, detail 0; version 7 advertised and stored (`dsa/paramset`); log `Parameter set accepted: <name> version 7`; reset then value. |
+| `c12_version_kept_across_a_reboot_and_the_same_version_is_already_running` | Set v9; reboot; set v9 again | Version 9 after the reboot, advertised; second answer `already running`, not applied again. |
 | `c12_missed_version_ends_with_the_complete_newer_set` | v1 motion timeout 600; v2 missed; v3 LED on, RSSI 60 | After v3 motion gets only its reset (v1's value gone); LED and network reset + value. |
-| `c12_six_parameters_fit_seven_do_not` | 6 triples (29 bytes), then 7 | 6 applied (version 1); 7 ignored (version stays 1). |
-| `c12_wrong_company_or_marker_is_ignored` | Company 0x0059; marker 0xC2 | Nothing applied. |
-| `c12_set_from_a_known_beacon_address_is_not_a_set` | Valid set from tag 1's address | Nothing applied. |
-| `c12_storage_failure_keeps_the_set_applied` | Settings save `-EIO` | Version 4 run; `version not saved` logged. |
+| `c12_thirty_two_parameters_fit_thirty_three_do_not` | 32 triples (116 bytes), then 33 | 32 pass the length check (then `malformed`: a parameter twice, detail 0x64); 33 `malformed` by length; nothing applied. |
+| `c12_every_parameter_once_is_accepted` | All 15 parameters, valid values | `applied`, version 4; each domain reset + its values. |
+| `c12_set_for_other_type_is_rejected` | Set v7 for the other type | `other type`, running 0; nothing applied. |
+| `c12_lower_version_is_rejected` | Set v10, then v4 | `lower version`, running 10; log `rejected: version 4 lower than 10`. |
+| `c12_wrong_mac_is_rejected` | Last MAC byte flipped | `MAC`; nothing applied; `rejected: MAC (version 2)`. |
+| `c12_changed_value_breaks_the_mac` | Value 70 → 99, MAC unchanged | `MAC`; nothing applied. |
+| `c12_set_signed_with_another_key_is_rejected` | MAC with key `AA 00 …` | `MAC`; version 0. |
+| `c12_set_without_challenge_is_rejected` | `ps` without `pn` | `no challenge`; `rejected: no challenge`. |
+| `c12_a_challenge_is_valid_once` | The same set twice after one challenge; a rejected set, then the corrected set on its challenge | `applied`, then `no challenge`; `MAC`, then `no challenge`; version 2. |
+| `c12_set_for_an_earlier_challenge_is_rejected` | Set signed over challenge 1, sent after challenge 2 | `MAC`; version 0. |
+| `c12_end_of_connection_voids_the_challenge` | Challenge, `param_set_challenge_clear()`, set | `no challenge`. |
+| `c12_no_random_bytes_no_challenge` | `bt_rand()` returns `-EIO` | `param_set_challenge_new()` returns `-EIO`; `Parameter set: no challenge (err -5)`. |
+| `c12_second_set_while_one_is_checked_is_busy` | Two sets before the work runs | Second `param_set_submit()` returns `-EBUSY` (nus.c answers `busy`); the first is applied. |
+| `c12_malformed_sets_are_rejected` | Format 0xC1; count ≠ length; one byte more; 10 bytes; version 0 | `malformed` each; nothing applied. |
+| `c12_invalid_value_rejects_the_whole_set` | RSSI 70, motion active 2, LED 0 | `value`, detail 0xA1; no domain touched (not even RSSI); `parameter 0xa1 value invalid (version 2)`. |
+| `c12_unknown_parameter_rejects_the_whole_set` | 0x6F; 0x01 (no base); `P_NETWORK_RESET_PARAMS`; `P_RADIO_RESET_PARAMS` | `unknown parameter` each, detail the code; nothing applied. |
+| `c12_storage_failure_is_reported_and_the_set_stays_applied` | Settings save `-EIO` | `storage`, running 4; version 4 run; `version not saved` logged. |

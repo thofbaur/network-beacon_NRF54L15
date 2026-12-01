@@ -10,8 +10,15 @@ int radio_params_load(void);
 int radio_params_save(void);
 void radio_command_begin(void);
 void radio_command_commit(void);
-/* Firmware defaults, then count (parameter, be16 value) triples
- * (param_set.c, after the MAC and version checks).
+/* Checks a complete set of count (parameter, be16 value) triples against
+ * the firmware defaults without applying anything: 0, -ENOENT (unknown
+ * parameter), -EINVAL (value, or radio values that do not fit together),
+ * -EBADMSG (a parameter twice). *bad_parameter names the parameter.
+ */
+int radio_check_parameter_set(const uint8_t *triples, uint8_t count,
+			      uint8_t *bad_parameter);
+/* Firmware defaults, then the triples (param_set.c, after
+ * radio_check_parameter_set() and the MAC and version checks).
  */
 void radio_apply_parameter_set(const uint8_t *triples, uint8_t count);
 int adv_update(void);

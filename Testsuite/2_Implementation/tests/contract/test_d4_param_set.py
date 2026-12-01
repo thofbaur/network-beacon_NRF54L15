@@ -1,11 +1,12 @@
 """D4 - the laptop station encodes parameter sets as the beacon decodes them
-(Release 2.0, Q10).
+(Release 2.0: Q10 content, Q17 transport).
 
-dsa_command.py (encoder, parameter table) against the beacon sources:
-the layout constants and parameter codes of shared/common_include.h, the
-firmware defaults (Kconfig, dsa.conf, dsa_runtime.conf), the value ranges
-of led.c/network.c/radio.c/motion.c, and one set signed by Python that the
-beacon's own code accepts in C12 (the same bytes in both tests).
+dsa_command.py (encoder, answers, parameter table) against the beacon
+sources: the layout constants, result codes and parameter codes of
+shared/common_include.h, the firmware defaults (Kconfig, dsa.conf,
+dsa_runtime.conf), the value ranges of led.c/network.c/radio.c/motion.c,
+and one set signed by Python over a challenge that the beacon's own code
+accepts in C12 (the same bytes in both tests).
 See 1_Specification/D_contract.md.
 """
 
@@ -43,37 +44,56 @@ def config():
     return values
 
 
+CHALLENGE = bytes(range(0x10, 0x18))
+
+
+def c12_bytes(name):
+    m = re.search(name + r"\[[A-Z_]*\]\s*=\s*\{(.*?)\};", read_text(C12), re.S)
+    assert m, f"{name} not found in test_c12_param_set.c"
+    return bytes(int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]{2}", m.group(1)))
+
+
 def test_d4_layout_constants_match_the_beacon(dc, defines):
-    assert dc.COMPANY_ID == defines["PARAM_SET_COMPANY_ID"]
-    assert dc.MARKER == defines["PARAM_SET_MARKER"]
+    assert dc.FORMAT == defines["PARAM_SET_FORMAT"]
     assert dc.MAX_PARAMETERS == defines["PARAM_SET_MAX_TRIPLES"]
     assert dc.MAC_LEN == defines["PARAM_SET_MAC_LEN"]
-    payload = dc.encode(TEST_KEY, "DSA", 1, {})
-    assert payload[defines["PARAM_SET_POS_MARKER"]] == dc.MARKER
+    assert dc.CHALLENGE_LEN == defines["PARAM_SET_CHALLENGE_LEN"]
+    assert dc.FLAG_PARAM == defines["DSA_NUS_FLAG_PARAM"]
+    label = re.search(r'#define\s+PARAM_SET_MAC_LABEL\s+"([^"]*)"', read_text(COMMON_INCLUDE)).group(1)
+    assert dc.MAC_LABEL == label.encode() and len(label) == defines["PARAM_SET_MAC_LABEL_LEN"]
+    payload = dc.encode(TEST_KEY, "DSA", 1, {}, CHALLENGE)
+    assert payload[defines["PARAM_SET_POS_FORMAT"]] == dc.FORMAT
     assert payload[defines["PARAM_SET_POS_VERSION"]] == 1
     assert payload[defines["PARAM_SET_POS_TYPE"]] == ord("A")
+    assert payload[defines["PARAM_SET_POS_COUNT"]] == 0
     assert len(payload) == defines["PARAM_SET_MIN_LEN"]
 
 
-def test_d4_set_with_six_parameters_fills_one_advertisement(dc, defines):
-    six = {"P_RSSI_NETWORK": 70, "P_RSSI_LOCATION": 90, "P_TRACKING_ACTIVE": 0, "P_MAIN_LED_ACTIVE": 1,
-           "P_SET_RAD_ACTIVE": 0, "P_MOTION_ACTIVE": 1}
-    payload = dc.encode(TEST_KEY, "DSA", 9, six)
+def test_d4_result_codes_match_the_beacon(dc, defines):
+    names = {"APPLIED": "APPLIED", "ALREADY_RUNNING": "ALREADY_RUNNING", "LOWER_VERSION": "LOWER_VERSION",
+             "MAC_WRONG": "MAC", "NO_CHALLENGE": "NO_CHALLENGE", "OTHER_TYPE": "OTHER_TYPE",
+             "MALFORMED": "MALFORMED", "UNKNOWN_PARAMETER": "UNKNOWN_PARAMETER", "VALUE": "VALUE",
+             "BUSY": "BUSY", "STORAGE": "STORAGE"}
+    for py, c in names.items():
+        assert getattr(dc, py) == defines[f"PARAM_RESULT_{c}"], py
+    assert set(dc.RESULTS) == {defines[f"PARAM_RESULT_{c}"] for c in names.values()}
+    assert defines["PARAM_SET_RESULT_LEN"] == 3  # code, version, detail after 09 'R'
+
+
+def test_d4_largest_set_fits_one_write(dc, defines):
+    """32 triples + "ps": one ATT write with the MTU of 247 the laptop
+    negotiates (bench 2026-11-30)."""
     max_len = defines["PARAM_SET_POS_TRIPLES"] + 3 * defines["PARAM_SET_MAX_TRIPLES"] + defines["PARAM_SET_MAC_LEN"]
-    assert len(payload) == max_len == 29  # PARAM_SET_MAX_LEN
-    assert len(payload) + 2 == 31, "AD length and type byte: the 31 bytes of a legacy advertisement"
-    with pytest.raises(ValueError):
-        dc.encode(TEST_KEY, "DSA", 9, six | {"P_SCAN_WINDOW_MS": 100})
+    assert max_len == 116  # PARAM_SET_MAX_LEN
+    assert len(dc.SET_COMMAND) + max_len <= 247 - 3
 
 
 def test_d4_python_vector_is_the_one_the_beacon_accepts_in_c12(dc):
-    payload = dc.encode(TEST_KEY, "DSA", 5, {"P_RSSI_NETWORK": 70})
-    body = payload[:-6]
-    assert payload[-6:] == hmac.new(TEST_KEY, body, hashlib.sha256).digest()[:6]
-    m = re.search(r"python_set_dsa_v5\[\]\s*=\s*\{(.*?)\};", read_text(C12), re.S)
-    assert m, "python_set_dsa_v5 not found in test_c12_param_set.c"
-    in_c12 = bytes(int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]{2}", m.group(1)))
-    assert payload == in_c12
+    payload = dc.encode(TEST_KEY, "DSA", 5, {"P_RSSI_NETWORK": 70}, CHALLENGE)
+    body = payload[:-16]
+    assert payload[-16:] == hmac.new(TEST_KEY, b"DSA-PS" + CHALLENGE + body, hashlib.sha256).digest()[:16]
+    assert c12_bytes("python_challenge") == CHALLENGE
+    assert payload == c12_bytes("python_set_dsa_v5")
 
 
 def test_d4_fingerprint_matches_the_beacon(dc):
@@ -82,8 +102,10 @@ def test_d4_fingerprint_matches_the_beacon(dc):
 
 
 def test_d4_triples_are_big_endian_in_code_order(dc, defines):
-    payload = dc.encode(TEST_KEY, "DSL", 3, {"P_MOTION_INACTIVITY_TIMEOUT_S": 600, "P_RSSI_NETWORK": 70})
-    triples = payload[5:-6]
+    payload = dc.encode(TEST_KEY, "DSL", 3, {"P_MOTION_INACTIVITY_TIMEOUT_S": 600, "P_RSSI_NETWORK": 70},
+                        CHALLENGE)
+    assert payload[defines["PARAM_SET_POS_COUNT"]] == 2
+    triples = payload[defines["PARAM_SET_POS_TRIPLES"]:-16]
     assert triples == bytes([defines["P_RSSI_NETWORK"], 0, 70, defines["P_MOTION_INACTIVITY_TIMEOUT_S"], 0x02, 0x58])
     assert "sys_get_be16(&triples[3 * i + 1])" in read_text(BEACON_SRC / "radio.c")
 

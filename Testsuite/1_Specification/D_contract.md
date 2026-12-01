@@ -56,20 +56,21 @@ encoder against the beacon in D4.
 
 ---
 
-### D4 – The laptop station encodes parameter sets the way the beacon decodes them (Release 2.0, Q10)
+### D4 – The laptop station encodes parameter sets the way the beacon decodes them (Release 2.0, Q10, Q17)
 
 | | |
 |---|---|
-| What is tested | `Network_Logger+BT_PC/dsa_command.py` (encoder, parameter table) against the beacon sources. |
-| Inputs | `shared/common_include.h` (`PARAM_SET_*`, `P_*`), `Network_Beacon_nrf54/Kconfig`, `dsa.conf`, `dsa_runtime.conf`, `src/radio.c`, `src/param_set.c`, `test_c12_param_set.c` (shared vector) |
+| What is tested | `Network_Logger+BT_PC/dsa_command.py` (encoder, result codes, parameter table) against the beacon sources. |
+| Inputs | `shared/common_include.h` (`PARAM_SET_*`, `PARAM_RESULT_*`, `DSA_NUS_FLAG_PARAM`, `P_*`), `Network_Beacon_nrf54/Kconfig`, `dsa.conf`, `dsa_runtime.conf`, `src/radio.c`, `src/param_set.c`, `test_c12_param_set.c` (shared vector) |
 | Requirements | Python, pytest |
 | Automated | ✅ every commit |
 | Implementation | `2_Implementation/tests/contract/test_d4_param_set.py` |
 
 | Case | Input | Expected result |
 |---|---|---|
-| `test_d4_layout_constants_match_the_beacon` | `encode()` of an empty set | Company ID, marker, version and type at the beacon's positions; minimum length. |
-| `test_d4_set_with_six_parameters_fills_one_advertisement` | 6 and 7 parameters | 29 bytes (31 with the AD header); 7 refused. |
+| `test_d4_layout_constants_match_the_beacon` | `encode()` of an empty set | Format, limit, MAC and challenge length, flag 0x09, label `DSA-PS`; format, version, type, count at the beacon's positions; minimum length. |
+| `test_d4_result_codes_match_the_beacon` | `PARAM_RESULT_*` | Every result code and its name; result length 3. |
+| `test_d4_largest_set_fits_one_write` | 32 triples | 116 bytes; with `ps` within one write at MTU 247. |
 | `test_d4_python_vector_is_the_one_the_beacon_accepts_in_c12` | v5, type A, `P_RSSI_NETWORK = 70` | MAC = Python `hmac`; the same bytes as `python_set_dsa_v5` in C12. |
 | `test_d4_fingerprint_matches_the_beacon` | Test key | `be45cb26`, as in C12. |
 | `test_d4_triples_are_big_endian_in_code_order` | Two parameters out of order | Sorted by code, values big endian; the beacon reads `sys_get_be16`. |

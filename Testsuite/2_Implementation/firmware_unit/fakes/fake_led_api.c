@@ -1,4 +1,6 @@
 /* Fake of the led.c entry points used by radio.c, motion.c, self_report.c. */
+#include "common_include.h"
+#include <errno.h>
 #include <stdint.h>
 
 #include "fake_peers.h"
@@ -35,4 +37,18 @@ void led_apply_command(uint8_t parameter, uint16_t value)
 void led_command_commit(void)
 {
 	fake_peers.led_commit++;
+}
+
+/* The real ranges (led.c), so a set is checked as on the beacon. */
+int led_command_check(uint8_t parameter, uint16_t value)
+{
+	switch (parameter) {
+	case P_MAIN_LED_ACTIVE:
+	case P_MAIN_FIREWORK_ACTIVE:
+		return value > 1U ? -EINVAL : 0;
+	case P_MAIN_LED_INTERVAL_S:
+		return value == 0U ? -EINVAL : 0;
+	default:
+		return -ENOENT;
+	}
 }

@@ -8,8 +8,10 @@ reads it out over NUS like the Base. See 1_Specification/G_hil_ble.md.
 
 from __future__ import annotations
 
+import asyncio
 import random
 import re
+import statistics
 import time
 from collections import Counter
 
@@ -530,18 +532,24 @@ def test_g18_readout_uses_mtu_498(hil_beacon, nearby):
     assert batches and max(batches) == G18_BATCH, f"largest contact batch {max(batches, default=0)}, expected {G18_BATCH}"
 
 
-# --- parameter sets from the laptop (Release 2.0, Q10) -----------------------------
+# --- parameter sets from the laptop (Release 2.0: Q10 content, Q17 transport) -------
 
 @pytest.mark.ble
-def test_g19_parameter_set_accepted_kept_and_advertised(hil_beacon, laptop):
-    """A set from the laptop's own Bluetooth: accepted, the value applied,
-    repeats without a log line, the version kept across a reset and
-    advertised as the 4th manufacturer byte."""
+def test_g19_parameter_set_confirmed_kept_and_advertised(hil_beacon, laptop):
+    """A set over a command connection from the laptop's own Bluetooth:
+    answered `applied` after it is saved, the value applied, the same
+    version again answered `already running` without applying it, the
+    version kept across a reset and advertised as the 4th manufacturer
+    byte."""
+    dc = laptop.dc
     dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
     assert dut.wait_for(r"Fleet key fingerprint (\w+)", timeout=5).group(1) == "be45cb26"
     version = laptop.send(dut, a, {"P_RSSI_NETWORK": 70}, expect=r"Network RSSI threshold set to -70 dBm")
-    repeats = laptop.quiet_for(dut, laptop.payload({"P_RSSI_NETWORK": 70}, "DSA", version), 15)
-    assert not repeats, f"the same version must be skipped silently: {repeats}"
+    dut.clear()
+    again = laptop.exchange(a, {"P_RSSI_NETWORK": 70}, version)
+    assert (again.code, again.running) == (dc.ALREADY_RUNNING, version)
+    dut.wait_for(rf"Parameter set: version {version} already running", 5)
+    assert not any("RSSI threshold set" in line for line in dut.lines), "not applied again"
     hil_beacon.reset_a(wait_for=rf"Parameter set: DSA version {version}\b")
     assert not any("No stored network parameters" in line for line in dut.lines)
     assert laptop.advertised_version(a) == version
@@ -549,18 +557,127 @@ def test_g19_parameter_set_accepted_kept_and_advertised(hil_beacon, laptop):
 
 @pytest.mark.ble
 def test_g20_parameter_set_rejections(hil_beacon, laptop):
-    """Wrong MAC rejected, a DSL set ignored silently, an older set
-    rejected with one log line; a newer set with another parameter resets
-    the earlier one to its default first (complete sets)."""
+    """Every rejection is answered and changes nothing: wrong MAC, a DSL
+    set, an older version, one invalid value among valid ones, a challenge
+    used twice, a set without challenge; a newer set with another
+    parameter resets the earlier one to its default first (complete
+    sets)."""
+    dc = laptop.dc
     dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
     first = laptop.send(dut, a, {"P_RSSI_NETWORK": 70})
-    bad = bytearray(laptop.payload({"P_RSSI_NETWORK": 60}, "DSA", first + 1))
-    bad[-1] ^= 1
-    laptop.send_raw(dut, bytes(bad), rf"Parameter set rejected: MAC \(version {first + 1}\)")
-    other = laptop.quiet_for(dut, laptop.payload({"P_RSSI_NETWORK": 60}, "DSL", first + 5), 15)
-    assert not other, f"a DSL set must be ignored silently by a DSA beacon: {other}"
+
+    async def steps(s):
+        results = {}
+        ch = await s.challenge()
+        bad = bytearray(laptop.encode(ch, first + 1, {"P_RSSI_NETWORK": 60}))
+        bad[-1] ^= 1
+        results["mac"] = await s.set(bytes(bad))
+        ch = await s.challenge()
+        results["dsl"] = await s.set(laptop.encode(ch, first + 1, {"P_RSSI_NETWORK": 60}, "DSL"))
+        ch = await s.challenge()
+        results["lower"] = await s.set(laptop.encode(ch, first - 1 or 1, {"P_RSSI_NETWORK": 60}))
+        ch = await s.challenge()
+        results["value"] = await s.set(laptop.raw_set(ch, first + 1, [(0x64, 60), (0xA1, 2)]))
+        results["no_challenge"] = await s.set(laptop.encode(ch, first + 1, {"P_RSSI_NETWORK": 60}))
+        return results
+
+    dut.clear()
+    r = laptop.session(a, steps)
+    assert (r["mac"].code, r["mac"].running) == (dc.MAC_WRONG, first)
+    assert r["dsl"].code == dc.OTHER_TYPE
+    assert r["lower"].code in (dc.LOWER_VERSION, dc.ALREADY_RUNNING)
+    assert (r["value"].code, r["value"].detail) == (dc.VALUE, 0xA1)
+    assert r["no_challenge"].code == dc.NO_CHALLENGE
+    dut.wait_for(rf"Parameter set rejected: MAC \(version {first + 1}\)", 5)
+    dut.wait_for(r"parameter 0xa1 value invalid", 5)
+    dut.collect(1.0)
+    assert not any("RSSI threshold set to -60" in line for line in dut.lines), "a rejected set changes nothing"
+    assert laptop.advertised_version(a) == first
+
+    async def replay(s):
+        ch = await s.challenge()
+        raw = laptop.encode(ch, first + 1, {"P_RSSI_NETWORK": 60})
+        return await s.set(raw), await s.set(raw)
+
+    applied, replayed = laptop.session(a, replay)
+    assert applied.code == dc.APPLIED and replayed.code == dc.NO_CHALLENGE, "a challenge is valid once"
     second = laptop.send(dut, a, {"P_MOTION_INACTIVITY_TIMEOUT_S": 600})
+    assert second == first + 2
     assert any("Network parameters reset" in line for line in dut.lines), "complete set: defaults first"
-    laptop.send_raw(dut, laptop.payload({"P_RSSI_NETWORK": 70}, "DSA", first),
-                    rf"Parameter set rejected: version {first} lower than {second}")
+    laptop.reset(dut, a)
+
+
+@pytest.mark.ble
+def test_g20_readout_and_command_connections_stay_apart(hil_beacon, laptop):
+    """`pn` in a readout connection is answered `busy`; `st` in a command
+    connection is ignored. The readout itself is not disturbed."""
+    dc = laptop.dc
+    dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
+
+    async def readout_then_command(s):
+        await s.write(b"st")
+        await asyncio.sleep(0.3)
+        busy = await s.challenge()
+        return busy
+
+    dut.clear()
+    busy = laptop.session(a, readout_then_command)
+    assert isinstance(busy, dc.SetResult) and busy.code == dc.BUSY
+    dut.wait_for(r"Parameter command in a readout connection: busy", 5)
+
+    async def command_then_readout(s):
+        ch = await s.challenge()
+        await s.write(b"st")
+        notes = await s.quiet(2.0)
+        return ch, notes
+
+    dut.clear()
+    ch, notes = laptop.session(a, command_then_readout)
+    assert isinstance(ch, bytes) and len(ch) == dc.CHALLENGE_LEN
+    assert notes == [], f"no readout in a command connection: {[n.hex() for n in notes]}"
+    dut.wait_for(r"Readout start ignored in a command connection", 5)
+    time.sleep(2)
+    result = full_readout(hil_beacon)
+    assert result.finished, "a readout connection afterwards works as before"
+
+
+G21_RUNS = 20
+
+
+@pytest.mark.ble
+def test_g21_command_connection_duration(hil_beacon, laptop):
+    """Duration of one command connection with the station's own code
+    (connect, subscribe, challenge, set, result, disconnect), the set the
+    beacon already runs (no flash write). Reference for the rollout time
+    (Q17: about 1.8 s per beacon on the bench, 2026-11-30)."""
+    dc = laptop.dc
+    dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
+    version = laptop.send(dut, a, {"P_RSSI_NETWORK": 70})
+    device = ble.find_beacon(a, 20).device
+    st = laptop.st
+    from bleak.exc import BleakError
+
+    async def runs():
+        times, aborts = [], 0
+        while len(times) < G21_RUNS:
+            t0 = time.perf_counter()
+            try:
+                async with st.BleakLink(device) as link:
+                    r = await dc.send_set(link, laptop.key, "DSA", version, {"P_RSSI_NETWORK": 70})
+            except (OSError, AssertionError, BleakError):  # setup aborted (see ble.SETUP_ATTEMPTS);
+                # the station tries again after QUICK_RETRY_S
+                aborts += 1
+                assert aborts <= G21_RUNS, "most connection setups aborted"
+                await asyncio.sleep(1.0)
+                continue
+            times.append(time.perf_counter() - t0)
+            assert r.code == dc.ALREADY_RUNNING, r.text
+            await asyncio.sleep(0.5)
+        return times, aborts
+
+    times, aborts = asyncio.run(runs())
+    median = statistics.median(times)
+    print(f"G21 command connection: median {median:.2f} s, min {min(times):.2f} s, max {max(times):.2f} s "
+          f"over {G21_RUNS}; {aborts} setups aborted by Windows")
+    assert median < 5.0, f"median {median:.2f} s"
     laptop.reset(dut, a)

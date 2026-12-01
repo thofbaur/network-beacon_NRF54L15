@@ -165,7 +165,7 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 |---|---|
 | What is tested | `Network_Logger+BT_PC/dsa_station.py`: advertisement filter, one readout over a link, the station loop, parallel readouts (S23); `Last_Beacon_State.log`, the GUI's `StationController` and its HTTP API (`station_gui.py`, Q15). |
 | Input signal | `FakeLink`: plays the beacon's side of a readout (on `"st"` it sends TIME_CONTACTS_VOLTAGE, then each batch after the ack of the previous one, then `finished`; optionally drops the link, fails the ack write or stays silent). `FakeScanner`: replays advertisements to the scan callback. Parallel readouts: `SlowLink` (a `FakeLink` that answers each ack after a delay, so links overlap, and records which links are open and whether the beacon's last write was synced when its ack was written), `ManyScanner` (every scan sees all given beacons at level 5), 20 batches of 48 contacts per beacon. Advertisements as bleak delivers them (manufacturer data: first two bytes as company ID). |
-| Implementation | `2_Implementation/tests/logger/test_b7_station.py`, `test_b7_command.py` (Control part, Q10: a fake publisher records what is on the air, a fake fleet of recorded beacons, a fake clock for the rotation), `test_b7_station_gui.py` (Q15: a scanner that stays open and delivers advertisements on demand, links answering each ack after a delay, a fake clock for the state file) |
+| Implementation | `2_Implementation/tests/logger/test_b7_station.py`, `test_b7_command.py` (Control part, Q10 content, Q17 transport: a fake beacon answers `pn` / `ps` like `param_set.c` and records what each connection carried, a fake fleet of recorded beacons, a fake clock for the retries), `test_b7_station_gui.py` (Q15: a scanner that stays open and delivers advertisements on demand, links answering each ack after a delay, a fake clock for the state file) |
 | Automated | ✅ every commit (no Bluetooth adapter needed) |
 
 | Case | Input | Expected result |
@@ -224,21 +224,29 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_http_listens_on_localhost_only` | Server started | Bound to 127.0.0.1 only. |
 | `test_b7_page_uses_only_the_api_routes` | `station_gui.html` | Uses the six routes and the header; loads nothing from outside. |
 | `test_b7_command_normalize_drops_defaults_and_checks_values` | Values equal to the default; 90 ms advertising interval; out of range, unknown, text, scan window above the interval, zero timeout | Defaults dropped; the interval kept (its default is 90-120 ms); `ValueError` for the rest. |
-| `test_b7_command_first_send_gives_version_1_per_changed_type` | DSA with RSSI 70, DSL all defaults | DSA version 1, DSL none; sending; DSA's set on the air, byte for byte `encode()`. |
-| `test_b7_command_unchanged_set_keeps_its_version` | Send, stop, send the same set (defaults included), send a changed one | Nothing on the air after Stop; version 1 kept, one log line; then version 2. |
+| `test_b7_command_encode_matches_the_beacon_vector` | Challenge 10..17, DSA v5, RSSI 70; version 0; a 7-byte challenge | The bytes of C12 / D4; `ValueError`. |
+| `test_b7_command_first_send_gives_version_1_per_changed_type` | DSA with RSSI 70, DSL all defaults | DSA version 1, DSL none; sending. |
+| `test_b7_command_unchanged_set_keeps_its_version` | Send, stop, send the same set (defaults included), send a changed one | Not sending after Stop; version 1 kept, one log line; then version 2. |
 | `test_b7_command_version_counts_past_versions_advertised_by_beacons` | A DSA beacon advertises 7, a DSL beacon 40 | Next DSA version 8. |
-| `test_b7_command_limit_of_six_parameters_per_type` | 7 parameters different from the defaults, then 6 | Refused, nothing logged or sent; then version 1. |
+| `test_b7_command_every_parameter_fits_into_one_set` | All 15 parameters different from the defaults; 33 parameters to `check_size()` | Version 1, 4 + 45 + 16 bytes; limit 32. |
 | `test_b7_command_parameter_without_effect_on_the_type_is_refused` | Motion detection on for DSL; at its default | Refused; accepted. |
 | `test_b7_command_version_255_is_the_last` | A beacon advertises 255 | Refused. |
-| `test_b7_command_without_key_sends_nothing` | No fleet key | Refused, nothing shown; key state in the snapshot. |
-| `test_b7_command_log_keeps_history_and_active_sets_but_not_sending` | Two sends and a stop; a new controller on the same folder | `set`/`send`/`stop` lines; active versions and history loaded, the changes per version; not sending after the restart. |
-| `test_b7_command_sends_only_while_a_beacon_is_behind` | Beacons on v0 and unknown; both on v1; a third heard on v0 | On the air; idle while still sending; on the air again. |
-| `test_b7_command_deactivated_beacon_does_not_count` | One beacon current, one deactivated on v0 | Nothing on the air; counts 1 of 1. |
-| `test_b7_command_rotates_only_between_types_that_need_their_set` | DSA and DSL behind; ticks every `ROTATE_S`, one tick before it; DSL done | Alternates A/L; no switch before `ROTATE_S`; then DSA alone. |
-| `test_b7_command_stop_ends_advertising` | Send, stop, tick | Nothing on the air, not sending. |
+| `test_b7_command_without_key_sends_nothing` | No fleet key | Refused; key state in the snapshot; no beacon wanted. |
+| `test_b7_command_connection_applies_the_set` | `send_set()` to a fake beacon, v3, RSSI 70 | `applied`, running 3; the beacon applied 64 00 46; the connection carried `pn`, `ps` only; disconnected. |
+| `test_b7_command_connection_answers` | Beacon on v3 (same), on v9, another key, type L, busy; texts | `already running`, `lower version`, `MAC`, `other type`, `busy` (answer to `pn`); value error text names the parameter; `storage` counts as confirmed. |
+| `test_b7_command_connection_without_answer_raises` | Silent beacon; link dropped | `TimeoutError`; `ConnectionError`. |
+| `test_b7_command_connection_ignores_other_notifications` | `finished` and an unknown 09 answer before each answer | `applied`. |
+| `test_b7_command_want_follows_the_rollout` | Not sending; running the set; deactivated; DST; open connection; no answer; busy; MAC; a new version; Stop | No set / the set as listed; a failed connection tried again after `QUICK_RETRY_S` (2 s) twice, then after `RETRY_S` (30 s, also `busy`); not after a rejection until the next version. |
+| `test_b7_command_confirmed_beacon_counts_before_its_next_advertisement` | Beacon 1 `applied`, beacon 2 `value`, beacon 3 deactivated | Behind [2]; counts 2 / 1 / rejected [2]; state text of beacon 2. |
+| `test_b7_command_log_keeps_history_results_and_active_sets_but_not_sending` | Two sends, a result, a failure (with `;` in the text), a stop; a new controller on the same folder | `set`/`send`/`result`/`stop` lines; active versions and history loaded, no line skipped; not sending after the restart. |
+| `test_b7_command_rollout_without_readout` | Beacons 5, 6 (DSA, v0) and 7 (DSL) in range; Send DSA; readout not started | One command connection each for 5 and 6 (`pn`, `ps`), none for 7, no readout; `result … applied` in `Commands.log`; activity line. |
+| `test_b7_command_and_readout_use_separate_connections` | Beacons 5, 6 at level 5; Send and Start; one link | Every connection either `pn`, `ps` or `st`; the command connection first; never more than one link. |
+| `test_b7_command_failed_connection_is_tried_again` | The first connect fails | `result … -;no answer (OSError…)`, then `applied`. |
+| `test_b7_command_rejected_set_is_not_sent_again` | A beacon with another key | One connection, rejected [5]. |
+| `test_b7_command_deactivated_beacon_gets_no_set` | Beacon 6 deactivated | No connection to 6. |
 | `test_b7_command_beacon_views_come_from_the_state_file` | Readout with version 3; DSL advert without version, deactivated | Type, version and the mark as the controller sees them. |
 | `test_b7_command_make_command_without_key_file` | Missing key file | No key, error text. |
-| `test_b7_command_http_routes` | Real server: GET `/api/control`; POST send without header, with 7 parameters, with a wrong body, valid; POST stop | Fingerprint `be45cb26`, beacons, table; 403; 400 (at most 6); 400; version 1, beacon 5 behind, on the air; stopped, nothing on the air. |
-| `test_b7_command_page_uses_the_control_routes` | `station_gui.html` | Uses `/api/control`, `/api/control/send`, `/api/control/stop`. |
+| `test_b7_command_http_routes` | Real server: GET `/api/control`; POST send without header, with a wrong body, with a value out of range, valid; POST stop | Fingerprint `be45cb26`, beacons with command state, table, limit 32, no advertising fields; 403; 400; 400; version 1, beacon 5 behind, none rejected; stopped. |
+| `test_b7_command_page_uses_the_control_routes` | `station_gui.html` | Uses `/api/control`, `/api/control/send`, `/api/control/stop`; no advertising fields. |
 | `test_b7_log_file_format_and_sync` | A readout into the real `LogOutput` | 10 lines in the B4 format with ID 7. |
 | `test_b7_messages_carry_their_arrival_time` | A readout with a clock that advances on every reading | Every message has `received_at`, one reading each, in arrival order (S5: stamped in the callback, not at the write). |

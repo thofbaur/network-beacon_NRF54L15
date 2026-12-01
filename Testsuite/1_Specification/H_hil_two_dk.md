@@ -5,11 +5,11 @@ Requirements for all H tests: DK A and DK B over USB, `0_Environment/boards.toml
 with DK B's VCOM port, J-Link + `pylink-square`, nRF Connect SDK toolchain,
 `pyserial`; most also the computer's Bluetooth adapter. DK A runs the hil
 beacon build (500 synthetic contacts, RTT console) and is reset before each
-test. Parameter sets come from the laptop's own Bluetooth (Release 2.0,
-Q10; `2_Implementation/hil/laptop.py`: the station's encoder and WinRT
-publisher, the test key; each set is the next version after the one DK A
-advertises, and waits for `Parameter set accepted`; Windows only). DK B is
-reprogrammed per test:
+test. Parameter sets come from the laptop's own Bluetooth over a command
+connection (Release 2.0, Q10, Q17; `2_Implementation/hil/laptop.py`: the
+station's `send_set`, the test key; each set is the next version after the
+one DK A advertises; the answer must be `applied` and DK A logs `Parameter
+set accepted`). DK B is reprogrammed per test:
 
 | DK B role | Image | Input signal DK B produces |
 |---|---|---|
@@ -25,21 +25,23 @@ The Control DK and its UART commander are retired (2026-11-28, Q10).
 
 | | |
 |---|---|
-| Requirements | Laptop sender (Windows); DK A RTT (hil.conf) |
+| Requirements | Laptop sender (Bluetooth adapter); DK A RTT (hil.conf) |
 | Implementation | `test_h1_parameter_applied_and_invalid_rejected[<param>]`, `test_h1_parameters_persist_across_reset` |
 
 | Case | Input (parameter sets from the laptop) | Expected result on DK A |
 |---|---|---|
-| `P_MAIN_LED_ACTIVE` | Set `0x21 = 1`; then a set signed with `0x21 = 2` | RTT `Status LED enabled`; then the set is accepted and the value `Rejecting`. |
-| `P_MAIN_LED_INTERVAL_S` | `0x22 = 5`; then `0` | `Status LED interval set to 5 s`; then `Rejecting`. |
-| `P_RSSI_NETWORK` | `0x64 = 70`; then `256` | `Network RSSI threshold set to -70 dBm`; then `Rejecting`. |
-| `P_RSSI_LOCATION` | `0x65 = 90`; then `300` | `Location RSSI threshold set to -90 dBm`; then `Rejecting`. |
-| `P_TRACKING_ACTIVE` | `0x6D = 0`; then `2` | `Network contact tracking disabled`; then `Rejecting`. |
-| `P_MOTION_INACTIVITY_TIMEOUT_S` | `0xA2 = 60`; then `0` | `Inactivity timeout set to 60 s`; then `Rejecting`. |
+| `P_MAIN_LED_ACTIVE` | Set `0x21 = 1`; then a set signed with `0x21 = 2` | RTT `Status LED enabled`; then the answer `value` with detail 0x21, the version unchanged, `parameter 0x21 value invalid`. |
+| `P_MAIN_LED_INTERVAL_S` | `0x22 = 5`; then `0` | `Status LED interval set to 5 s`; then `value`, detail 0x22. |
+| `P_RSSI_NETWORK` | `0x64 = 70`; then `256` | `Network RSSI threshold set to -70 dBm`; then `value`, detail 0x64. |
+| `P_RSSI_LOCATION` | `0x65 = 90`; then `300` | `Location RSSI threshold set to -90 dBm`; then `value`, detail 0x65. |
+| `P_TRACKING_ACTIVE` | `0x6D = 0`; then `2` | `Network contact tracking disabled`; then `value`, detail 0x6D. |
+| `P_MOTION_INACTIVITY_TIMEOUT_S` | `0xA2 = 60`; then `0` | `Inactivity timeout set to 60 s`; then `value`, detail 0xA2. |
 | persistence | `0x64 = 66`; J-Link reset of DK A; an empty set | `-66 dBm`; after reset no `No stored network parameters`; `Network parameters reset`. |
 
 Each case ends with an empty set (every parameter back to its default). The
-invalid values are signed by the test itself: the station refuses them.
+invalid values are signed by the test itself: the station refuses them. The
+beacon checks every value before it applies anything (Q17): a set with an
+invalid value is rejected as a whole.
 
 ### H2 – Manual eco mode round trip
 

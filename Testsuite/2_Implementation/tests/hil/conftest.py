@@ -170,16 +170,14 @@ def require_base_autostart():
 
 @pytest.fixture
 def laptop(hil_beacon):
-    """The laptop sends parameter sets (Q10) with the test key. If DK A's
-    versions are nearly used up (they survive resets), its flash is erased
-    first, which also clears every stored parameter."""
+    """The laptop sends parameter sets (Q10) over command connections (Q17)
+    with the test key. If DK A's versions are nearly used up (they survive
+    resets), its flash is erased first, which also clears every stored
+    parameter."""
     import laptop as laptop_module
 
     require_ble()
-    try:
-        sender = laptop_module.Laptop()
-    except ImportError as exc:
-        pytest.skip(f"sending needs Windows' WinRT packages: {exc}")
+    sender = laptop_module.Laptop()
     a = hil_beacon.boards.dk_a.beacon_id
     version = sender.advertised_version(a)
     if version is not None and version >= laptop_module.VERSION_ERASE_AT:

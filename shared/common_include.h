@@ -48,29 +48,60 @@
 #define ADV_POS_PARAM_VERSION 3
 #define ADV_MFG_MIN_LEN 3
 
-/* Parameter set from the laptop station (Release 2.0, Q10; DECISIONS.md).
- * One legacy advertisement without a name, manufacturer data:
- *   [0..1] company ID 0xFFFF (little endian, reserved for tests/internal use)
- *   [2]    marker PARAM_SET_MARKER
- *   [3]    version 1-255 (per beacon type)
- *   [4]    beacon type: last letter of the advertised name ('A', 'L', 'T')
- *   [5..]  0-6 triples (parameter, value high byte, value low byte)
- *   last 6 bytes: first 6 bytes of HMAC-SHA256(fleet key, bytes [0..] up to
- *          the last triple)
+/* Parameter sets from the laptop station over a command connection
+ * (Release 2.0, Q10 content, Q17 transport; DECISIONS.md). A command
+ * connection carries no readout ("st") and a readout connection no set.
+ *
+ * Station -> beacon on NUS RX (write with response):
+ *   "pn"  challenge request
+ *   "ps" + set:
+ *     [0]    format PARAM_SET_FORMAT
+ *     [1]    beacon type: last letter of the advertised name ('A', 'L', 'T')
+ *     [2]    version 1-255 (per beacon type)
+ *     [3]    count of triples, 0-PARAM_SET_MAX_TRIPLES
+ *     [4..]  triples (parameter, value high byte, value low byte)
+ *     last 16 bytes: first 16 bytes of HMAC-SHA256(fleet key,
+ *            PARAM_SET_MAC_LABEL + challenge + set bytes [0] up to the last
+ *            triple)
+ * Beacon -> station as NUS notifications, flag DSA_NUS_FLAG_PARAM:
+ *   [0] flag, [1] 'N', [2..9] challenge (random, valid once, this
+ *       connection only)
+ *   [0] flag, [1] 'R', [2] result PARAM_RESULT_*, [3] version the beacon
+ *       runs now, [4] detail (the parameter of a value / unknown-parameter /
+ *       duplicate error, else 0)
  * The set is complete: the beacon resets every parameter to its firmware
- * default, then applies the triples.
+ * default, then applies the triples; all values are checked first, a
+ * rejected set changes nothing. "applied" is sent after the version is
+ * saved.
  */
-#define PARAM_SET_COMPANY_ID		0xFFFF
-#define PARAM_SET_MARKER		0xC1
-#define PARAM_SET_POS_MARKER		2
-#define PARAM_SET_POS_VERSION		3
-#define PARAM_SET_POS_TYPE		4
-#define PARAM_SET_POS_TRIPLES		5
-#define PARAM_SET_MAX_TRIPLES		6
-#define PARAM_SET_MAC_LEN		6
+#define DSA_NUS_FLAG_PARAM		0x09
+#define PARAM_SET_FORMAT		0x02
+#define PARAM_SET_POS_FORMAT		0
+#define PARAM_SET_POS_TYPE		1
+#define PARAM_SET_POS_VERSION		2
+#define PARAM_SET_POS_COUNT		3
+#define PARAM_SET_POS_TRIPLES		4
+#define PARAM_SET_MAX_TRIPLES		32
+#define PARAM_SET_MAC_LEN		16
+#define PARAM_SET_CHALLENGE_LEN		8
+#define PARAM_SET_MAC_LABEL		"DSA-PS"
+#define PARAM_SET_MAC_LABEL_LEN		6
 #define PARAM_SET_MIN_LEN		(PARAM_SET_POS_TRIPLES + PARAM_SET_MAC_LEN)
 #define PARAM_SET_MAX_LEN \
 	(PARAM_SET_POS_TRIPLES + 3 * PARAM_SET_MAX_TRIPLES + PARAM_SET_MAC_LEN)
+#define PARAM_SET_RESULT_LEN		3
+
+#define PARAM_RESULT_APPLIED		0
+#define PARAM_RESULT_ALREADY_RUNNING	1
+#define PARAM_RESULT_LOWER_VERSION	2
+#define PARAM_RESULT_MAC		3
+#define PARAM_RESULT_NO_CHALLENGE	4
+#define PARAM_RESULT_OTHER_TYPE		5
+#define PARAM_RESULT_MALFORMED		6
+#define PARAM_RESULT_UNKNOWN_PARAMETER	7
+#define PARAM_RESULT_VALUE		8
+#define PARAM_RESULT_BUSY		9
+#define PARAM_RESULT_STORAGE		10
 
 /* Radio and advertising status bits.
  * Bit 0: scanning isn't tracking contacts right now, whether because a

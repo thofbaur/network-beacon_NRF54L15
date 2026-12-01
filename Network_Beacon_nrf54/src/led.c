@@ -393,6 +393,19 @@ void led_command_begin(void)
 	command_batch_active = true;
 }
 
+int led_command_check(uint8_t parameter, uint16_t value)
+{
+	switch (parameter) {
+	case P_MAIN_LED_ACTIVE:
+	case P_MAIN_FIREWORK_ACTIVE:
+		return value > 1U ? -EINVAL : 0;
+	case P_MAIN_LED_INTERVAL_S:
+		return value == 0U ? -EINVAL : 0;
+	default:
+		return -ENOENT;
+	}
+}
+
 void led_apply_command(uint8_t parameter, uint16_t value)
 {
 	switch (parameter) {

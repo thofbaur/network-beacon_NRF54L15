@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <string.h>
 
+#include <zephyr/bluetooth/crypto.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
@@ -13,29 +14,32 @@
 #include "storage_work_queue.h"
 
 #define PARAM_SET_STORAGE_KEY	"dsa/paramset"
-#define PARAM_SET_QUEUE_DEPTH	4
 
 /* The beacon type is the last letter of the advertised name (DSA, DSL,
  * DST); fixed at build time (Q16 would make it a setting).
  */
 #define OWN_TYPE ((uint8_t)CONFIG_BT_DEVICE_NAME[sizeof(CONFIG_BT_DEVICE_NAME) - 2])
 
-struct param_set_msg {
-	uint8_t len;
-	uint8_t data[PARAM_SET_MAX_LEN];
-};
-
 static void param_set_work_handler(struct k_work *work);
-
-K_MSGQ_DEFINE(param_set_msgq, sizeof(struct param_set_msg), PARAM_SET_QUEUE_DEPTH, 1);
 static K_WORK_DEFINE(param_set_work, param_set_work_handler);
 
+static K_MUTEX_DEFINE(param_set_lock);
+
 static volatile uint8_t current_version;
-/* Last packet queued, so the repeats of one set (the station sends it every
- * 100 ms) never reach the queue twice. Only touched in the scan callback.
- */
-static struct param_set_msg last_queued;
-static uint8_t last_logged_lower;
+
+/* The challenge of the current connection: valid once. */
+static uint8_t challenge[PARAM_SET_CHALLENGE_LEN];
+static bool challenge_valid;
+
+/* One set at a time: the station sends one per connection and waits. */
+static struct {
+	bool busy;
+	bool had_challenge;
+	uint8_t challenge[PARAM_SET_CHALLENGE_LEN];
+	uint16_t len;
+	uint8_t data[PARAM_SET_MAX_LEN];
+	param_set_result_cb done;
+} pending;
 
 int param_set_init(void)
 {
@@ -43,8 +47,10 @@ int param_set_init(void)
 	int err;
 
 	current_version = 0;
-	last_queued.len = 0;
-	last_logged_lower = 0;
+	k_mutex_lock(&param_set_lock, K_FOREVER);
+	challenge_valid = false;
+	pending.busy = false;
+	k_mutex_unlock(&param_set_lock);
 	command_auth_init();
 
 	err = param_storage_load(PARAM_SET_STORAGE_KEY, &stored, sizeof(stored));
@@ -63,92 +69,164 @@ uint8_t param_set_version(void)
 	return current_version;
 }
 
-static bool well_formed(const uint8_t *mfg, uint8_t len)
+int param_set_challenge_new(uint8_t out[PARAM_SET_CHALLENGE_LEN])
 {
-	return len >= PARAM_SET_MIN_LEN && len <= PARAM_SET_MAX_LEN &&
-	       (len - PARAM_SET_MIN_LEN) % 3U == 0U &&
-	       mfg[0] == (uint8_t)(PARAM_SET_COMPANY_ID & 0xFF) &&
-	       mfg[1] == (uint8_t)(PARAM_SET_COMPANY_ID >> 8) &&
-	       mfg[PARAM_SET_POS_MARKER] == PARAM_SET_MARKER;
+	uint8_t fresh[PARAM_SET_CHALLENGE_LEN];
+	int err = bt_rand(fresh, sizeof(fresh));
+
+	k_mutex_lock(&param_set_lock, K_FOREVER);
+	if (err) {
+		challenge_valid = false;
+	} else {
+		memcpy(challenge, fresh, sizeof(challenge));
+		challenge_valid = true;
+	}
+	k_mutex_unlock(&param_set_lock);
+	if (err) {
+		printk("Parameter set: no challenge (err %d)\n", err);
+		return err;
+	}
+	memcpy(out, fresh, sizeof(fresh));
+	return 0;
 }
 
-bool param_set_offer(const uint8_t *mfg, uint8_t len)
+void param_set_challenge_clear(void)
 {
-	uint8_t version;
-	int err;
+	k_mutex_lock(&param_set_lock, K_FOREVER);
+	challenge_valid = false;
+	memset(challenge, 0, sizeof(challenge));
+	k_mutex_unlock(&param_set_lock);
+}
 
-	if (!mfg || !well_formed(mfg, len)) {
+int param_set_submit(const uint8_t *set, uint16_t len, param_set_result_cb done)
+{
+	k_mutex_lock(&param_set_lock, K_FOREVER);
+	if (pending.busy) {
+		k_mutex_unlock(&param_set_lock);
+		return -EBUSY;
+	}
+	pending.busy = true;
+	pending.had_challenge = challenge_valid;
+	memcpy(pending.challenge, challenge, sizeof(challenge));
+	challenge_valid = false; /* valid once, whatever the set holds */
+	pending.done = done;
+	/* Longer than any set: kept as malformed by the length check. */
+	pending.len = len > sizeof(pending.data) ? 0 : len;
+	if (pending.len > 0) {
+		memcpy(pending.data, set, pending.len);
+	}
+	k_mutex_unlock(&param_set_lock);
+
+	storage_work_submit(&param_set_work);
+	return 0;
+}
+
+static bool mac_valid(const uint8_t *chal, const uint8_t *data, uint16_t body_len)
+{
+	uint8_t msg[PARAM_SET_MAC_LABEL_LEN + PARAM_SET_CHALLENGE_LEN + PARAM_SET_MAX_LEN];
+	size_t pos = 0;
+
+	memcpy(&msg[pos], PARAM_SET_MAC_LABEL, PARAM_SET_MAC_LABEL_LEN);
+	pos += PARAM_SET_MAC_LABEL_LEN;
+	memcpy(&msg[pos], chal, PARAM_SET_CHALLENGE_LEN);
+	pos += PARAM_SET_CHALLENGE_LEN;
+	memcpy(&msg[pos], data, body_len);
+	pos += body_len;
+	return command_auth_check(msg, pos, &data[body_len], PARAM_SET_MAC_LEN);
+}
+
+static bool well_formed(const uint8_t *data, uint16_t len)
+{
+	uint8_t count;
+
+	if (len < PARAM_SET_MIN_LEN || data[PARAM_SET_POS_FORMAT] != PARAM_SET_FORMAT) {
 		return false;
 	}
-	if (mfg[PARAM_SET_POS_TYPE] != OWN_TYPE) {
-		return false; /* sets of every type are on the air */
-	}
+	count = data[PARAM_SET_POS_COUNT];
+	return count <= PARAM_SET_MAX_TRIPLES &&
+	       len == PARAM_SET_POS_TRIPLES + 3U * count + PARAM_SET_MAC_LEN &&
+	       data[PARAM_SET_POS_VERSION] != 0U;
+}
 
-	version = mfg[PARAM_SET_POS_VERSION];
+/* Returns a PARAM_RESULT_* code; *detail is the parameter at fault. */
+static uint8_t param_set_check_and_apply(uint8_t *detail)
+{
+	const uint8_t *data = pending.data;
+	uint8_t version;
+	uint8_t count;
+	uint8_t bad = 0;
+	int err;
+
+	*detail = 0;
+	if (!pending.had_challenge) {
+		printk("Parameter set rejected: no challenge\n");
+		return PARAM_RESULT_NO_CHALLENGE;
+	}
+	if (!well_formed(data, pending.len)) {
+		printk("Parameter set rejected: malformed (%u bytes)\n", pending.len);
+		return PARAM_RESULT_MALFORMED;
+	}
+	count = data[PARAM_SET_POS_COUNT];
+	version = data[PARAM_SET_POS_VERSION];
+	if (!mac_valid(pending.challenge, data, PARAM_SET_POS_TRIPLES + 3U * count)) {
+		printk("Parameter set rejected: MAC (version %u)\n", version);
+		return PARAM_RESULT_MAC;
+	}
+	if (data[PARAM_SET_POS_TYPE] != OWN_TYPE) {
+		printk("Parameter set rejected: type %c, this beacon is %s\n",
+		       data[PARAM_SET_POS_TYPE], CONFIG_BT_DEVICE_NAME);
+		return PARAM_RESULT_OTHER_TYPE;
+	}
 	if (version == current_version) {
-		return false; /* the repeats of the set the beacon runs */
+		printk("Parameter set: version %u already running\n", version);
+		return PARAM_RESULT_ALREADY_RUNNING;
 	}
 	if (version < current_version) {
-		if (version != last_logged_lower) {
-			printk("Parameter set rejected: version %u lower than %u\n",
-			       version, current_version);
-			last_logged_lower = version;
-		}
-		return false;
-	}
-	if (last_queued.len == len && memcmp(last_queued.data, mfg, len) == 0) {
-		return false;
+		printk("Parameter set rejected: version %u lower than %u\n",
+		       version, current_version);
+		return PARAM_RESULT_LOWER_VERSION;
 	}
 
-	struct param_set_msg msg = { .len = len };
-
-	memcpy(msg.data, mfg, len);
-	err = k_msgq_put(&param_set_msgq, &msg, K_NO_WAIT);
+	err = radio_check_parameter_set(&data[PARAM_SET_POS_TRIPLES], count, &bad);
 	if (err) {
-		printk("Parameter set queue full, dropping (err %d)\n", err);
-		return false;
-	}
-	last_queued = msg;
-	storage_work_submit(&param_set_work);
-	return true;
-}
-
-static void param_set_apply(const struct param_set_msg *msg)
-{
-	const uint8_t *data = msg->data;
-	uint8_t mac_pos = msg->len - PARAM_SET_MAC_LEN;
-	uint8_t version = data[PARAM_SET_POS_VERSION];
-	uint8_t count = (mac_pos - PARAM_SET_POS_TRIPLES) / 3U;
-	int err;
-
-	if (!command_auth_check(data, mac_pos, &data[mac_pos], PARAM_SET_MAC_LEN)) {
-		printk("Parameter set rejected: MAC (version %u)\n", version);
-		return;
-	}
-	/* Checked again: a higher one may have been applied since it was queued. */
-	if (version <= current_version) {
-		return;
+		*detail = bad;
+		printk("Parameter set rejected: parameter 0x%02x %s (version %u)\n", bad,
+		       err == -ENOENT ? "unknown" :
+		       err == -EBADMSG ? "twice" : "value invalid", version);
+		return err == -ENOENT ? PARAM_RESULT_UNKNOWN_PARAMETER :
+		       err == -EBADMSG ? PARAM_RESULT_MALFORMED : PARAM_RESULT_VALUE;
 	}
 
 	radio_apply_parameter_set(&data[PARAM_SET_POS_TRIPLES], count);
-
 	current_version = version;
+	radio_schedule_status_update();
 	err = param_storage_save(PARAM_SET_STORAGE_KEY, &version, sizeof(version));
 	if (err) {
 		printk("Parameter set version not saved (err %d)\n", err);
+		return PARAM_RESULT_STORAGE;
 	}
-	radio_schedule_status_update();
 	printk("Parameter set accepted: %s version %u (%u parameters)\n",
 	       CONFIG_BT_DEVICE_NAME, version, count);
+	return PARAM_RESULT_APPLIED;
 }
 
 static void param_set_work_handler(struct k_work *work)
 {
-	struct param_set_msg msg;
+	uint8_t result[PARAM_SET_RESULT_LEN];
+	uint8_t detail;
+	param_set_result_cb done;
 
 	ARG_UNUSED(work);
 
-	while (k_msgq_get(&param_set_msgq, &msg, K_NO_WAIT) == 0) {
-		param_set_apply(&msg);
+	result[0] = param_set_check_and_apply(&detail);
+	result[1] = current_version;
+	result[2] = detail;
+
+	k_mutex_lock(&param_set_lock, K_FOREVER);
+	done = pending.done;
+	pending.busy = false;
+	k_mutex_unlock(&param_set_lock);
+	if (done) {
+		done(result);
 	}
 }

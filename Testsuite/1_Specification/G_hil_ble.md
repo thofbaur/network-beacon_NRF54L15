@@ -192,20 +192,29 @@ hides addresses).
 | Implementation | `test_g18_readout_uses_mtu_498` |
 | Expected result | All 500 contacts and `finished`; the beacon logs `negotiated MTU 498`; the largest contact batch carries 98 contacts (bench 2026-11-26: full fill of 65 535 in 24.1 s instead of 44.3 s with MTU 247). |
 
-### G19 – Parameter set from the laptop accepted, kept and advertised (Q10)
+### G19 – Parameter set over a command connection: confirmed, kept and advertised (Q10, Q17)
 
 | | |
 |---|---|
-| Input | Laptop sends (WinRT, test key; `2_Implementation/hil/laptop.py`) the next version with `P_RSSI_NETWORK = 70`; the same set again for 15 s; J-Link reset of DK A; scan |
-| Requirements | Windows (WinRT packages), Bluetooth adapter |
-| Implementation | `test_g19_parameter_set_accepted_kept_and_advertised` |
-| Expected result | Boot line `Fleet key fingerprint be45cb26`; `Parameter set accepted: DSA version n` and `Network RSSI threshold set to -70 dBm`; no `Parameter set` line during the repeats; after the reset `Parameter set: DSA version n`, no `No stored network parameters`; the advertisement's 4th byte is n. Live 2026-11-28 (before the test existed): accepted 4 s after sending started. |
+| Input | The laptop (bleak, the station's `dsa_command.send_set`, test key; `2_Implementation/hil/laptop.py`) sends the next version with `P_RSSI_NETWORK = 70` over a command connection; the same version again; J-Link reset of DK A; scan |
+| Requirements | Bluetooth adapter |
+| Implementation | `test_g19_parameter_set_confirmed_kept_and_advertised` |
+| Expected result | Boot line `Fleet key fingerprint be45cb26`; answer `applied`, `Parameter set accepted: DSA version n` and `Network RSSI threshold set to -70 dBm`; the second answer `already running` (running n), `Parameter set: version n already running`, no RSSI line; after the reset `Parameter set: DSA version n`, no `No stored network parameters`; the advertisement's 4th byte is n. |
 
-### G20 – Parameter sets rejected (Q10)
+### G20 – Parameter sets rejected; readout and command connections apart (Q10, Q17)
 
 | | |
 |---|---|
-| Input | Version n with `P_RSSI_NETWORK = 70`; version n+1 with the last MAC byte flipped; a DSL set (n+5) for 15 s; version n+2 with only `P_MOTION_INACTIVITY_TIMEOUT_S = 600`; version n again (a recorded older set); an empty set |
+| Input | Version n with `P_RSSI_NETWORK = 70`. In one connection, each set on a new challenge: n+1 with the last MAC byte flipped; a DSL set n+1; n−1 (older); n+1 with RSSI 60 and motion active 2 (invalid); the last set again without a new challenge. A new connection: one challenge, a valid n+1 twice. Version n+2 with only `P_MOTION_INACTIVITY_TIMEOUT_S = 600`; an empty set. Then a connection `st`, `pn`, and a connection `pn`, `st` (2 s); a full readout. |
 | Requirements | as G19 |
-| Implementation | `test_g20_parameter_set_rejections` |
-| Expected result | `Parameter set rejected: MAC (version n+1)`; no `Parameter set` line for the DSL set; n+2 accepted after `Network parameters reset` (complete set: the RSSI threshold back to its default); `Parameter set rejected: version n lower than n+2`. |
+| Implementation | `test_g20_parameter_set_rejections`, `test_g20_readout_and_command_connections_stay_apart` |
+| Expected result | Answers `MAC` (running n), `other type`, `lower version` (or `already running` for n = 1), `value` with detail 0xA1, `no challenge`; no `RSSI threshold set to -60`; `Parameter set rejected: MAC (version n+1)`; the advertised version stays n. The valid n+1 `applied`, the same bytes again `no challenge`. n+2 accepted after `Network parameters reset` (complete set). `pn` after `st`: answer `busy`, `Parameter command in a readout connection: busy`; `st` after `pn`: no notification within 2 s, `Readout start ignored in a command connection`; the readout afterwards `finished`. |
+
+### G21 – Duration of a command connection (Q17)
+
+| | |
+|---|---|
+| Input | DK A runs version n (`P_RSSI_NETWORK = 70`); 20 × a command connection with the station's `send_set` and the same version n (no flash write), 0.5 s apart |
+| Requirements | as G19 |
+| Implementation | `test_g21_command_connection_duration` |
+| Expected result | Every answer `already running`; median below 5 s; median, minimum, maximum and the setups Windows aborted (tried again) printed. 2026-11-30: median 0.25 s (0.23–0.57 s), no abort: a beacon Windows has already discovered. A first connection to a beacon took 1.9 s on the bench (service discovery). |

@@ -1,9 +1,10 @@
 /*
  * C9 - radio.c: advertisement content, the scan without accept list
- * (contacts only from known beacons), the parameter-set path from a raw
- * advertising report through param_set.c -> radio_apply_parameter_set ->
- * domain routing (Q10; signing and versions in C12), radio parameter
- * validation and persistence, and eco-mode scanning. Advertising reports are injected via
+ * (contacts only from known beacons), the parameter-set path through
+ * param_set.c -> radio_check_parameter_set / radio_apply_parameter_set ->
+ * domain routing (Q10 content, Q17 transport; challenge, signing, versions
+ * and result codes in C12), radio parameter validation and persistence,
+ * and eco-mode scanning. Advertising reports are injected via
  * the scan callback captured by the Bluetooth shim; led/network/motion/eco
  * log/nus are recording fakes. See 1_Specification/C_firmware_unit.md.
  */
@@ -37,6 +38,11 @@ static const bt_addr_le_t own_addr = {
 static const bt_addr_le_t peer_addr = {
 	.type = BT_ADDR_LE_RANDOM,
 	.a = { .val = { 0x97, 0x57, 0xAF, 0xEF, 0xE9, 0xF7 } },
+};
+/* Not a known beacon: e.g. the laptop's rotating address. */
+static const bt_addr_le_t laptop_addr = {
+	.type = BT_ADDR_LE_RANDOM,
+	.a = { .val = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 } },
 };
 
 static void reset_all(void)
@@ -85,8 +91,10 @@ static void send_set(uint8_t parameter, uint16_t value)
 {
 	struct ps_triple triple = { parameter, value };
 
+	ps_results_reset();
 	ps_deliver(++next_version, 'A', &triple, 1);
 	shim_run_ready_work();
+	MT_ASSERT_EQ(1, ps_results);
 }
 
 /* A set without parameters: everything back to the firmware defaults. */
@@ -295,31 +303,55 @@ MT_TEST(c9_empty_set_resets_every_domain)
 	MT_ASSERT_EQ(1, param_set_version());
 }
 
-MT_TEST(c9_set_with_partial_triple_is_ignored)
+MT_TEST(c9_set_with_partial_triple_is_rejected)
 {
-	uint8_t mfg[PARAM_SET_MAX_LEN + 3];
+	uint8_t challenge[PARAM_SET_CHALLENGE_LEN];
+	uint8_t set[PARAM_SET_MAX_LEN + 3];
 	struct ps_triple triple = { P_RSSI_NETWORK, 70 };
-	uint8_t len = ps_build(mfg, 1, 'A', &triple, 1);
+	uint16_t len;
 
 	boot();
-	mfg[len] = 0; /* one byte more: not a whole number of triples */
-	ps_deliver_raw(mfg, len + 1);
+	ps_challenge(challenge);
+	len = ps_build(set, challenge, 1, 'A', &triple, 1);
+	set[len] = 0; /* one byte more: not a whole number of triples */
+	ps_results_reset();
+	MT_ASSERT_EQ(0, ps_submit_raw(set, len + 1));
 	shim_run_ready_work();
+	MT_ASSERT_EQ(PARAM_RESULT_MALFORMED, ps_result[0]);
 	MT_ASSERT_EQ(0, fake_peers.network_begin);
 	MT_ASSERT_EQ(0, param_set_version());
 }
 
-MT_TEST(c9_unknown_parameter_base_is_skipped)
+MT_TEST(c9_unknown_parameter_base_rejects_the_set)
 {
 	const struct ps_triple triples[] = { { 0x40, 1 }, { P_RSSI_NETWORK, 70 } };
 
 	boot();
+	ps_results_reset();
 	ps_deliver(1, 'A', triples, 2);
 	shim_run_ready_work();
-	MT_ASSERT_EQ(1, fake_peers.led_cmd_count); /* the reset only */
-	MT_ASSERT_EQ(1, fake_peers.motion_cmd_count);
-	MT_ASSERT_EQ(2, fake_peers.network_cmd_count);
-	MT_ASSERT(shim_log_contains("Unknown parameter base 0x40"));
+	MT_ASSERT_EQ(PARAM_RESULT_UNKNOWN_PARAMETER, ps_result[0]);
+	MT_ASSERT_EQ(0x40, ps_result[2]);
+	MT_ASSERT_EQ(0, fake_peers.led_begin);
+	MT_ASSERT_EQ(0, fake_peers.network_begin);
+	MT_ASSERT_EQ(0, param_set_version());
+}
+
+MT_TEST(c9_set_in_an_advertisement_is_ignored)
+{
+	/* The Q10 format on the air: a set reaches the beacon only over a
+	 * command connection now (Q17).
+	 */
+	uint8_t mfg[] = { 0xff, 0xff, 0xc1, 0x05, 0x41, 0x64, 0x00, 0x46,
+			  0x92, 0x57, 0xf5, 0x06, 0x91, 0x9f };
+	uint8_t ad[40];
+	uint16_t len = shim_bt_build_adv(ad, sizeof(ad), NULL, mfg, sizeof(mfg));
+
+	boot();
+	MT_ASSERT(shim_bt_deliver_adv(&laptop_addr, -40, ad, len));
+	shim_run_ready_work();
+	MT_ASSERT_EQ(0, fake_peers.network_begin);
+	MT_ASSERT_EQ(0, param_set_version());
 }
 
 MT_TEST(c9_dsz_command_is_ignored)
@@ -334,20 +366,6 @@ MT_TEST(c9_dsz_command_is_ignored)
 	shim_run_ready_work();
 	MT_ASSERT_EQ(0, fake_peers.network_begin);
 	MT_ASSERT_EQ(0, fake_peers.contact_count);
-}
-
-MT_TEST(c9_set_queue_holds_four_sets)
-{
-	boot();
-	for (uint8_t v = 1; v <= 5; v++) {
-		struct ps_triple triple = { P_RSSI_NETWORK, (uint16_t)(60 + v) };
-
-		ps_deliver(v, 'A', &triple, 1);
-	}
-	shim_run_ready_work();
-	MT_ASSERT_EQ(4, fake_peers.network_begin);
-	MT_ASSERT(shim_log_contains("Parameter set queue full"));
-	MT_ASSERT_EQ(4, param_set_version());
 }
 
 MT_TEST(c9_version_is_advertised)
@@ -379,17 +397,20 @@ MT_TEST(c9_adv_interval_bounds)
 	MT_ASSERT_EQ(32, shim_bt.adv_param.interval_min);
 	send_set(P_ADV_INTERVAL_MS, 10240); /* 0x4000 */
 	MT_ASSERT_EQ(0x4000, shim_bt.adv_param.interval_min);
-	send_set(P_ADV_INTERVAL_MS, 10241); /* > 0x4000: stays at the default */
-	MT_ASSERT_EQ(ADV_MIN_UNITS, shim_bt.adv_param.interval_min);
+	send_set(P_ADV_INTERVAL_MS, 10241); /* > 0x4000: set rejected, unchanged */
+	MT_ASSERT_EQ(PARAM_RESULT_VALUE, ps_result[0]);
+	MT_ASSERT_EQ(P_ADV_INTERVAL_MS, ps_result[2]);
+	MT_ASSERT_EQ(0x4000, shim_bt.adv_param.interval_min);
 }
 
 MT_TEST(c9_scan_window_above_interval_is_rejected)
 {
 	boot();
-	send_set(P_SCAN_WINDOW_MS, 8000);
+	send_set(P_SCAN_WINDOW_MS, 8000); /* each value valid, not together */
+	MT_ASSERT_EQ(PARAM_RESULT_VALUE, ps_result[0]);
+	MT_ASSERT_EQ(P_SCAN_WINDOW_MS, ps_result[2]);
 	MT_ASSERT_EQ(SCAN_WINDOW_UNITS, shim_bt.scan_param.window);
 	MT_ASSERT(!radio_saved());
-	MT_ASSERT(shim_log_contains("Rejecting invalid radio parameters"));
 }
 
 MT_TEST(c9_scan_interval_bounds)
@@ -490,6 +511,68 @@ MT_TEST(c9_eco_override_keeps_normal_advertising_interval)
 	boot();
 	radio_set_eco_override(true);
 	MT_ASSERT_EQ(CONFIG_DSA_ECO_ADV_INTERVAL_MIN_MS * 8 / 5, shim_bt.adv_param.interval_min);
+}
+
+/* Q17: a set arrives over a command connection. While the central is
+ * connected the beacon cannot start connectable advertising: the mode
+ * change sets the intervals only; radio_recycled() starts advertising
+ * after the link (bench 2026-11-30: before this, advertising stayed off).
+ */
+MT_TEST(c9_mode_change_while_connected_leaves_advertising_to_the_restart)
+{
+	int starts, stops;
+
+	boot();
+	shim_bt.advertising = false; /* connected: the controller stopped it */
+	fake_peers.nus_connected = true;
+	starts = shim_bt.adv_start_calls;
+	send_set(P_SET_RAD_ACTIVE, 0);
+	MT_ASSERT_EQ(PARAM_RESULT_APPLIED, ps_result[0]);
+	MT_ASSERT_EQ(starts, shim_bt.adv_start_calls);
+	MT_ASSERT(!shim_bt.advertising);
+	MT_ASSERT(!shim_log_contains("Advertising start failed"));
+	MT_ASSERT(!shim_log_contains("restoring old parameters"));
+	MT_ASSERT(radio_saved());
+	MT_ASSERT_EQ(1, fake_peers.eco_enter_calls);
+	stops = shim_bt.scan_start_calls;
+	shim_advance_ms((int64_t)(ECO_PERIOD_S + 5) * 1000);
+	MT_ASSERT(shim_bt.scan_start_calls > stops); /* eco bursts run meanwhile */
+
+	/* Back to high activity, still connected: the continuous scan starts
+	 * during the link; advertising still waits.
+	 */
+	send_set(P_ECO_SCAN_PERIOD_S, 10);
+	MT_ASSERT_EQ(PARAM_RESULT_APPLIED, ps_result[0]);
+	MT_ASSERT_EQ(starts, shim_bt.adv_start_calls);
+	MT_ASSERT(shim_bt.scanning);
+	/* The link ends: the whole mode again, advertising first (bench
+	 * 2026-11-30: a bare advertising restart failed with -13 here).
+	 */
+	fake_peers.nus_connected = false;
+	stops = shim_bt.scan_stop_calls;
+	shim_bt_conn_recycled();
+	MT_ASSERT(shim_bt.advertising);
+	MT_ASSERT_EQ(starts + 1, shim_bt.adv_start_calls);
+	MT_ASSERT_EQ(ADV_MIN_UNITS, shim_bt.adv_param.interval_min);
+	MT_ASSERT(shim_bt.scan_stop_calls > stops);
+	MT_ASSERT(shim_bt.scanning);
+	MT_ASSERT_EQ(SCAN_INTERVAL_UNITS, shim_bt.scan_param.interval);
+	MT_ASSERT(shim_log_contains("Advertising restarted"));
+}
+
+MT_TEST(c9_end_of_a_link_without_mode_change_restarts_advertising_only)
+{
+	int scans;
+
+	boot();
+	fake_peers.nus_connected = true;
+	shim_bt.advertising = false;
+	send_set(P_RSSI_NETWORK, 70); /* no radio parameter */
+	fake_peers.nus_connected = false;
+	scans = shim_bt.scan_start_calls;
+	shim_bt_conn_recycled();
+	MT_ASSERT(shim_bt.advertising);
+	MT_ASSERT_EQ(scans, shim_bt.scan_start_calls); /* the scan keeps running */
 }
 
 MT_TEST(c9_manual_eco_mode_keeps_periodic_scan_bursts)
@@ -650,10 +733,10 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c9_malformed_ad_structures_do_not_crash),
 	MT_CASE(c9_set_resets_every_domain_then_routes_by_parameter_base),
 	MT_CASE(c9_empty_set_resets_every_domain),
-	MT_CASE(c9_set_with_partial_triple_is_ignored),
-	MT_CASE(c9_unknown_parameter_base_is_skipped),
+	MT_CASE(c9_set_with_partial_triple_is_rejected),
+	MT_CASE(c9_unknown_parameter_base_rejects_the_set),
+	MT_CASE(c9_set_in_an_advertisement_is_ignored),
 	MT_CASE(c9_dsz_command_is_ignored),
-	MT_CASE(c9_set_queue_holds_four_sets),
 	MT_CASE(c9_version_is_advertised),
 	MT_CASE(c9_adv_interval_command_applies_and_persists),
 	MT_CASE(c9_adv_interval_bounds),
@@ -666,6 +749,8 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c9_motion_eco_override_scans_in_bursts),
 	MT_CASE(c9_eco_session_logged_only_on_real_transitions),
 	MT_CASE(c9_eco_override_keeps_normal_advertising_interval),
+	MT_CASE(c9_mode_change_while_connected_leaves_advertising_to_the_restart),
+	MT_CASE(c9_end_of_a_link_without_mode_change_restarts_advertising_only),
 	MT_CASE(c9_manual_eco_mode_keeps_periodic_scan_bursts),
 	MT_CASE(c9_manual_eco_mode_can_be_left_by_command),
 	MT_CASE(c9_saved_eco_mode_scans_in_bursts_after_boot),

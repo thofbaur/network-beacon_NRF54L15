@@ -1,42 +1,80 @@
-"""Parameter sets for the beacons, sent from the laptop (Release 2.0, Q10).
+"""Parameter sets for the beacons, sent from the laptop (Release 2.0: Q10
+content, Q17 transport).
 
 A parameter set is the complete configuration of one beacon type: every
 parameter not listed has its firmware default. Each set gets a version per
-type (1-255); a beacon accepts only a higher version, resets to its defaults
-and applies the set, and advertises the version it runs (4th manufacturer
-byte). The laptop sends a type's set while a beacon of that type is not on
-it (deactivated beacons do not count), rotating between the types that
-still need it.
+type (1-255); a beacon accepts only a higher version, checks every value,
+resets to its defaults, applies the set and advertises the version it runs
+(4th manufacturer byte).
 
-Format (shared/common_include.h, PARAM_SET_*): one legacy advertisement
-without a name, manufacturer data
-    FF FF | C1 | version | type | (parameter, value_hi, value_lo) x 0-6 | MAC
-with MAC = the first 6 bytes of HMAC-SHA256(fleet key, everything before it).
+Transport (shared/common_include.h, PARAM_SET_*, PARAM_RESULT_*): one short
+command connection per beacon, never a readout in the same connection:
+    station -> beacon  "pn"                      challenge request
+    beacon -> station  09 'N' challenge(8)       valid once, this connection
+    station -> beacon  "ps" set                  set = 02 | type | version |
+                                                 count | triples | MAC(16)
+    beacon -> station  09 'R' result version detail
+MAC = the first 16 bytes of HMAC-SHA256(fleet key, "DSA-PS" + challenge +
+the set from its format byte to the last triple). The station reads the
+result: applied, already running, or rejected with the reason.
 
-Nothing is sent by itself: only send() starts sending, and a restart of the
-program does not resume it (the active sets and versions stay, from
-Commands.log).
+Nothing is sent by itself: only send() starts the rollout, and a restart of
+the program does not resume it (the active sets and versions stay, from
+Commands.log). The station (station_gui.py) opens the command connections:
+the beacons in range whose advertised version is not the active one.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Protocol
+from typing import Any, Callable, Iterable, Optional
 
-COMPANY_ID = 0xFFFF
-MARKER = 0xC1
-MAX_PARAMETERS = 6
-MAC_LEN = 6
+FORMAT = 0x02
+MAX_PARAMETERS = 32  # PARAM_SET_MAX_TRIPLES; the table has 15
+MAC_LEN = 16
+CHALLENGE_LEN = 8
+MAC_LABEL = b"DSA-PS"
 KEY_LEN = 16
 MAX_VERSION = 255
 COMMANDS_FILE = "Commands.log"
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
-ROTATE_S = 1.0  # one type's set per second while several types need theirs
+FLAG_PARAM = 0x09  # DSA_NUS_FLAG_PARAM
+NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"  # station -> beacon (write)
+NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"  # beacon -> station (notify)
+CHALLENGE_COMMAND = b"pn"
+SET_COMMAND = b"ps"
+ANSWER_TIMEOUT_S = 5.0
+RETRY_S = 30.0  # "busy", or a connection failed again: the beacon waits this long
+# Windows often aborts a connection set up right after the previous one
+# ("Der Vorgang wurde durch den Benutzer abgebrochen", bench 2026-11-30):
+# the first failures are tried again soon (nothing reached the beacon).
+QUICK_RETRY_S = 2.0
+QUICK_RETRIES = 2
+
+# PARAM_RESULT_* of the beacon.
+APPLIED, ALREADY_RUNNING, LOWER_VERSION, MAC_WRONG, NO_CHALLENGE, OTHER_TYPE, MALFORMED, \
+    UNKNOWN_PARAMETER, VALUE, BUSY, STORAGE = range(11)
+RESULTS = {
+    APPLIED: "applied",
+    ALREADY_RUNNING: "already running",
+    LOWER_VERSION: "rejected: the beacon runs a higher version",
+    MAC_WRONG: "rejected: MAC (other fleet key?)",
+    NO_CHALLENGE: "rejected: no challenge",
+    OTHER_TYPE: "rejected: other beacon type",
+    MALFORMED: "rejected: malformed",
+    UNKNOWN_PARAMETER: "rejected: unknown parameter",
+    VALUE: "rejected: value out of range",
+    BUSY: "busy",
+    STORAGE: "applied, but the version was not saved",
+}
+CONFIRMED = (APPLIED, ALREADY_RUNNING, STORAGE)  # the beacon runs the set
+RETRIED = (BUSY, NO_CHALLENGE)  # tried again after RETRY_S
 
 # Beacon types: the advertised name; the set carries its last letter.
 TYPES = ("DSA", "DSL")
@@ -125,7 +163,7 @@ def normalize(values: dict[str, Any]) -> dict[str, int]:
 def check_size(values: dict[str, int]) -> None:
     if len(values) > MAX_PARAMETERS:
         raise ValueError(f"{len(values)} parameters differ from the defaults; at most {MAX_PARAMETERS} fit "
-                         "into one advertisement")
+                         "into one set")
 
 
 # --- key and packet ------------------------------------------------------------
@@ -143,17 +181,93 @@ def fingerprint(key: bytes) -> str:
     return hashlib.sha256(key).hexdigest()[:8]
 
 
-def encode(key: bytes, beacon_type: str, version: int, values: dict[str, int]) -> bytes:
-    """Manufacturer data of a set, company ID first (as the beacon sees it)."""
+def encode(key: bytes, beacon_type: str, version: int, values: dict[str, int], challenge: bytes) -> bytes:
+    """The set as written after "ps": format, type, version, count,
+    triples, MAC over the beacon's challenge."""
     if not 1 <= version <= MAX_VERSION:
         raise ValueError(f"version {version} outside 1-{MAX_VERSION}")
+    if len(challenge) != CHALLENGE_LEN:
+        raise ValueError(f"challenge must be {CHALLENGE_LEN} bytes")
     check_size(values)
-    body = bytearray(COMPANY_ID.to_bytes(2, "little"))
-    body += bytes([MARKER, version, ord(TYPE_LETTER[beacon_type])])
+    body = bytearray([FORMAT, ord(TYPE_LETTER[beacon_type]), version, len(values)])
     for key_name, value in sorted(values.items(), key=lambda kv: BY_KEY[kv[0]].code):
         body += bytes([BY_KEY[key_name].code]) + value.to_bytes(2, "big")
-    mac = hmac.new(key, bytes(body), hashlib.sha256).digest()[:MAC_LEN]
+    mac = hmac.new(key, MAC_LABEL + bytes(challenge) + bytes(body), hashlib.sha256).digest()[:MAC_LEN]
     return bytes(body) + mac
+
+
+@dataclass(frozen=True)
+class SetResult:
+    """The beacon's answer to a set."""
+
+    code: int
+    running: int  # version the beacon runs now
+    detail: int = 0  # the parameter of a value / unknown / duplicate error
+
+    @property
+    def text(self) -> str:
+        text = RESULTS.get(self.code, f"result {self.code}")
+        if self.detail:
+            p = BY_CODE.get(self.detail)
+            text += f" ({p.label if p else f'parameter 0x{self.detail:02x}'})"
+        return text
+
+    @property
+    def confirmed(self) -> bool:
+        return self.code in CONFIRMED
+
+
+async def _answer(queue: "asyncio.Queue[bytes]", link: Any, timeout: float) -> tuple[str, bytes]:
+    """The next answer of the beacon: ('N', challenge) or ('R', result)."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while True:
+        left = end - loop.time()
+        if left <= 0:
+            raise TimeoutError("no answer from the beacon")
+        try:
+            data = await asyncio.wait_for(queue.get(), min(left, 0.2))
+        except asyncio.TimeoutError:
+            if link.disconnected.is_set():
+                raise ConnectionError("the beacon ended the link") from None
+            continue
+        if len(data) >= 2 and data[0] == FLAG_PARAM and chr(data[1]) in "NR":
+            return chr(data[1]), data[2:]
+
+
+def _result(payload: bytes) -> SetResult:
+    if len(payload) < 3:
+        raise ValueError(f"short result {payload.hex()}")
+    return SetResult(payload[0], payload[1], payload[2])
+
+
+async def send_set(link: Any, key: bytes, beacon_type: str, version: int, values: dict[str, int],
+                   timeout: float = ANSWER_TIMEOUT_S) -> SetResult:
+    """One command connection (connected link, see dsa_station.Link):
+    subscribe, challenge, set, result. Raises TimeoutError / ConnectionError
+    when the beacon does not answer; the link is disconnected in any case."""
+    queue: asyncio.Queue[bytes] = asyncio.Queue()
+    try:
+        await link.start_notify(NUS_TX, lambda _char, data: queue.put_nowait(bytes(data)))
+        await link.write_gatt_char(NUS_RX, CHALLENGE_COMMAND, response=True)
+        kind, payload = await _answer(queue, link, timeout)
+        if kind == "R":  # e.g. busy
+            return _result(payload)
+        if len(payload) < CHALLENGE_LEN:
+            raise ValueError(f"short challenge {payload.hex()}")
+        challenge = payload[:CHALLENGE_LEN]
+        await link.write_gatt_char(NUS_RX, SET_COMMAND + encode(key, beacon_type, version, values, challenge),
+                                   response=True)
+        while True:
+            kind, payload = await _answer(queue, link, timeout)
+            if kind == "R":
+                return _result(payload)
+    finally:
+        if not link.disconnected.is_set():
+            try:
+                await link.disconnect()
+            except Exception:  # noqa: BLE001 - the beacon may have ended the link meanwhile
+                pass
 
 
 # --- Commands.log --------------------------------------------------------------
@@ -181,11 +295,13 @@ def parse_values(text: str) -> dict[str, int]:
 
 
 class CommandLog:
-    """Commands.log next to the readout log: one line per version and per
-    start or stop of sending, `;`-separated, appended and synced:
+    """Commands.log next to the readout log: one line per version, per
+    start or stop of sending and per command connection, `;`-separated,
+    appended and synced:
         <time>;set;<type>;<version>;<P_X=v,...|->
         <time>;send;<types>
         <time>;stop
+        <time>;result;<id>;<type>;<version>;<code|->;<text>
     Read at start: the history and the active set per type."""
 
     def __init__(self, folder: Path, clock: Callable[[], float] = time.time) -> None:
@@ -207,7 +323,7 @@ class CommandLog:
                     self.versions.append(Version(cells[0], cells[2], int(cells[3]), parse_values(cells[4])))
                 except ValueError:
                     self.skipped += 1
-            elif len(cells) >= 2 and cells[1] in ("send", "stop"):
+            elif len(cells) >= 2 and cells[1] in ("send", "stop", "result"):
                 continue
             elif line.strip():
                 self.skipped += 1
@@ -231,103 +347,14 @@ class CommandLog:
     def stopped(self) -> None:
         self._append(f"{self.now()};stop")
 
+    def result(self, beacon_id: int, beacon_type: str, version: int, code: Optional[int], text: str) -> None:
+        text = text.replace(";", ",").replace("\n", " ")
+        self._append(f"{self.now()};result;{beacon_id};{beacon_type};{version};"
+                     f"{'-' if code is None else code};{text}")
+
     def active(self, beacon_type: str) -> Optional[Version]:
         mine = [v for v in self.versions if v.beacon_type == beacon_type]
         return max(mine, key=lambda v: v.version) if mine else None
-
-
-# --- publisher -------------------------------------------------------------------
-
-class Publisher(Protocol):
-    def show(self, payload: Optional[bytes]) -> None: ...
-    def close(self) -> None: ...
-
-
-class WinRtPublisher:
-    """Windows BluetoothLEAdvertisementPublisher (step 0, 2026-11-27): legacy
-    advertisement without flags, 100 ms interval, rotating address. One
-    payload at a time; show() replaces it, None stops advertising. Needs
-    "Share across devices" off, otherwise Windows' own beacon takes most of
-    the advertising time."""
-
-    def __init__(self) -> None:
-        from winrt.windows.devices.bluetooth.advertisement import (  # noqa: F401 - Windows only
-            BluetoothLEAdvertisementPublisher, BluetoothLEManufacturerData)
-        from winrt.windows.storage.streams import DataWriter  # noqa: F401
-        self._classes = (BluetoothLEAdvertisementPublisher, BluetoothLEManufacturerData, DataWriter)
-        self._pub = None
-        self._payload: Optional[bytes] = None
-        self.error: Optional[str] = None
-
-    def show(self, payload: Optional[bytes]) -> None:
-        if payload == self._payload:
-            return
-        self._stop()
-        self._payload = payload
-        if payload is None:
-            return
-        pub_cls, md_cls, writer_cls = self._classes
-        pub = pub_cls()
-        md = md_cls()
-        md.company_id = int.from_bytes(payload[:2], "little")
-        w = writer_cls()
-        w.write_bytes(payload[2:])
-        md.data = w.detach_buffer()
-        pub.advertisement.manufacturer_data.append(md)
-        try:
-            pub.start()
-            self.error = None
-        except OSError as exc:
-            self.error = f"Bluetooth advertising failed: {exc}"
-        self._pub = pub
-
-    def _stop(self) -> None:
-        if self._pub is not None:
-            try:
-                self._pub.stop()
-            except OSError:
-                pass
-            self._pub = None
-
-    def close(self) -> None:
-        self._stop()
-        self._payload = None
-
-
-class NullPublisher:
-    """No Bluetooth advertising (non-Windows, or the WinRT package missing)."""
-
-    def __init__(self, reason: str) -> None:
-        self.error = reason
-
-    def show(self, payload: Optional[bytes]) -> None:
-        pass
-
-    def close(self) -> None:
-        pass
-
-
-def default_publisher() -> Any:
-    try:
-        return WinRtPublisher()
-    except ImportError as exc:
-        return NullPublisher(f"sending not available: {exc}")
-
-
-def share_across_devices() -> Optional[bool]:
-    """Windows "Share across devices" (Connected Devices Platform): while on,
-    Windows' own beacon takes most of the single advertising slot (step 0,
-    2026-11-27). None where it cannot be read (not Windows)."""
-    try:
-        import winreg
-    except ImportError:
-        return None
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CDP") as k:
-            value, _ = winreg.QueryValueEx(k, "RomeSdkChannelUserAuthzPolicy")
-    except OSError:
-        return None
-    return value != 0
 
 
 def default_key_file() -> Path:
@@ -346,25 +373,35 @@ class BeaconView:
     deactivated: bool
 
 
-class CommandController:
-    """The Control page: active sets, Send / Stop, which types still need
-    their set, and the payload on the air."""
+@dataclass
+class BeaconCommand:
+    """The rollout state of one beacon."""
 
-    def __init__(self, log: CommandLog, key: Optional[bytes], publisher: Any,
-                 beacons: Callable[[], list[BeaconView]], clock: Callable[[], float] = time.monotonic,
-                 key_error: Optional[str] = None,
-                 share_check: Callable[[], Optional[bool]] = share_across_devices) -> None:
-        self.share_check = share_check
+    state: str  # sending | confirmed | rejected | failed
+    version: int  # version sent
+    text: str = ""
+    at: float = 0.0  # clock() of the last result
+    retry_at: float = 0.0
+    failures: int = 0  # connections in a row without an answer
+
+
+class CommandController:
+    """The Control page: active sets, Send / Stop, and per beacon the
+    rollout (which beacon needs its set, the answer of each command
+    connection). The station opens the connections (station_gui.py):
+    want() says which version a beacon in range gets now."""
+
+    def __init__(self, log: CommandLog, key: Optional[bytes], beacons: Callable[[], list[BeaconView]],
+                 clock: Callable[[], float] = time.monotonic, key_error: Optional[str] = None,
+                 retry_s: float = RETRY_S) -> None:
         self.log = log
         self.key = key
         self.key_error = key_error
-        self.publisher = publisher
         self.beacons = beacons
         self.clock = clock
+        self.retry_s = retry_s
         self.sending = False
-        self.on_air: Optional[str] = None  # type whose set is on the air
-        self._rotation = 0
-        self._switched = 0.0
+        self.per_beacon: dict[int, BeaconCommand] = {}
 
     # -- state ------------------------------------------------------------------
     def active(self, beacon_type: str) -> Optional[Version]:
@@ -376,23 +413,48 @@ class CommandController:
                  if b.beacon_type == beacon_type and b.param_version is not None]
         return max(logged + heard + [0])
 
+    def _runs(self, b: BeaconView, version: int) -> bool:
+        if b.param_version == version:
+            return True
+        c = self.per_beacon.get(b.beacon_id)
+        return c is not None and c.state == "confirmed" and c.version == version
+
     def behind(self, beacon_type: str) -> list[int]:
         """IDs of the active beacons of the type not on its active version."""
         active = self.active(beacon_type)
         if active is None:
             return []
         return sorted(b.beacon_id for b in self.beacons()
-                      if b.beacon_type == beacon_type and not b.deactivated and b.param_version != active.version)
+                      if b.beacon_type == beacon_type and not b.deactivated and not self._runs(b, active.version))
 
     def needed(self) -> list[str]:
         return [t for t in TYPES if self.behind(t)]
+
+    def want(self, beacon_id: int, beacon_type: str, param_version: Optional[int], deactivated: bool,
+             now: Optional[float] = None) -> Optional[Version]:
+        """The set a beacon in range gets now, or None: not sending, no
+        key, no active set of its type, it runs it, deactivated, rejected
+        for this version, or waiting for a retry."""
+        if not self.sending or self.key is None or deactivated or beacon_type not in TYPES:
+            return None
+        active = self.active(beacon_type)
+        if active is None or param_version == active.version:
+            return None
+        now = self.clock() if now is None else now
+        c = self.per_beacon.get(beacon_id)
+        if c is not None and c.version == active.version:
+            if c.state in ("confirmed", "rejected", "sending"):
+                return None
+            if c.retry_at > now:
+                return None
+        return active
 
     # -- actions ----------------------------------------------------------------
     def send(self, sets: dict[str, dict[str, Any]]) -> dict[str, int]:
         """sets: type -> complete set (parameter key -> value; defaults may
         be included). A type whose set differs from its active one gets the
-        next version; an unchanged one keeps its version. Starts sending.
-        Returns type -> version."""
+        next version; an unchanged one keeps its version. Starts the
+        rollout. Returns type -> version."""
         if self.key is None:
             raise ValueError(self.key_error or "no fleet key: sending is not possible")
         prepared: dict[str, dict[str, int]] = {}
@@ -425,65 +487,80 @@ class CommandController:
             versions[beacon_type] = version
         self.sending = True
         self.log.sending([t for t in TYPES if self.active(t)])
-        self.tick(force=True)
         return versions
 
     def stop(self) -> None:
+        """Pauses the rollout; connections already open finish."""
         if self.sending:
             self.log.stopped()
         self.sending = False
-        self.tick(force=True)
 
-    def payload(self, beacon_type: str) -> bytes:
-        active = self.active(beacon_type)
-        assert active is not None and self.key is not None
-        return encode(self.key, beacon_type, active.version, active.values)
+    def started(self, beacon_id: int, version: Version) -> None:
+        """The station opened a command connection."""
+        self.per_beacon[beacon_id] = BeaconCommand("sending", version.version, "connecting", self.clock())
 
-    def tick(self, force: bool = False) -> None:
-        """Called about once a second: picks the type whose set is on the
-        air (rotating every ROTATE_S between the types that need theirs)."""
-        needed = self.needed() if self.sending and self.key is not None else []
+    def finished(self, beacon_id: int, version: Version, result: Optional[SetResult] = None,
+                 error: Optional[BaseException] = None) -> str:
+        """The answer of a command connection, or why there was none.
+        Returns the line for the station's activity list."""
         now = self.clock()
-        if not needed:
-            choice = None
-        elif self.on_air in needed and len(needed) == 1:
-            choice = self.on_air
-        elif force or self.on_air not in needed or now - self._switched >= ROTATE_S:
-            self._rotation = (self._rotation + 1) % len(needed)
-            choice = needed[self._rotation]
+        before = self.per_beacon.get(beacon_id)
+        failures = before.failures if before is not None and before.version == version.version else 0
+        retry_s = self.retry_s
+        if result is not None:
+            if result.confirmed:
+                state = "confirmed"
+            elif result.code in RETRIED:
+                state = "failed"
+            else:
+                state = "rejected"
+            text = result.text
+            self.log.result(beacon_id, version.beacon_type, version.version, result.code, text)
         else:
-            choice = self.on_air
-        if choice != self.on_air or force:
-            self.publisher.show(self.payload(choice) if choice else None)
-            self._switched = now
-        self.on_air = choice
+            state, text = "failed", f"no answer ({error!r:.100})"
+            self.log.result(beacon_id, version.beacon_type, version.version, None, text)
+            failures += 1
+            if failures <= QUICK_RETRIES:
+                retry_s = min(QUICK_RETRY_S, self.retry_s)
+        self.per_beacon[beacon_id] = BeaconCommand(state, version.version, text, now,
+                                                   now + retry_s if state == "failed" else 0.0, failures)
+        line = f"ID {beacon_id}: set {version.beacon_type} v{version.version} {text}"
+        if state == "failed":
+            line += f", again in {retry_s:g} s"
+        return line
 
     def close(self) -> None:
-        self.publisher.close()
+        pass
 
     # -- page -------------------------------------------------------------------
+    def beacon_state(self, beacon_id: int) -> Optional[dict[str, Any]]:
+        c = self.per_beacon.get(beacon_id)
+        if c is None:
+            return None
+        return {"state": c.state, "version": c.version, "text": c.text}
+
     def snapshot(self) -> dict[str, Any]:
         beacons = self.beacons()
         types = {}
         for t in TYPES:
             active = self.active(t)
             mine = [b for b in beacons if b.beacon_type == t and not b.deactivated]
+            rejected = sorted(b.beacon_id for b in mine if active is not None
+                              and (c := self.per_beacon.get(b.beacon_id)) is not None
+                              and c.state == "rejected" and c.version == active.version)
             types[t] = {
                 "active": None if active is None else {"version": active.version, "time": active.time,
                                                       "values": active.values},
                 "beacons": len(mine),
-                "current": sum(1 for b in mine if active is not None and b.param_version == active.version),
+                "current": sum(1 for b in mine if active is not None and self._runs(b, active.version)),
                 "behind": self.behind(t),
-                "on_air": self.on_air == t,
+                "rejected": rejected,
                 "next": self.highest_version(t) + 1,  # version a changed set would get
             }
         return {
             "key": {"ok": self.key is not None, "fingerprint": fingerprint(self.key) if self.key else None,
                     "error": self.key_error},
             "sending": self.sending,
-            "on_air": self.on_air,
-            "publisher_error": getattr(self.publisher, "error", None),
-            "share_across_devices": self.share_check(),
             "max_parameters": MAX_PARAMETERS,
             "types": types,
             "parameters": [{"key": p.key, "group": p.group, "label": p.label, "unit": p.unit,

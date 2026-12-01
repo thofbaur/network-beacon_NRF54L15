@@ -541,11 +541,8 @@ function renderSet() {
   $("active-head").textContent = act ? `Active (v${act.version})` : "Active";
   $("active-sub").textContent = act ? `${t}: version ${act.version} since ${act.time}` : `${t}: no set sent yet (firmware defaults)`;
   const k = ctrl.key;
-  const share = ctrl.share_across_devices;
-  $("keyline").innerHTML = (k.ok ? `<span class="tag read">Fleet key</span><span class="mono">fingerprint ${esc(k.fingerprint)}</span>`
-      : `<span class="tag bad">${esc(k.error || "no fleet key")}</span>`) +
-    (share === true ? `<span class="tag bad">"Share across devices" is on: sets reach the beacons only about 1 s in 5 s</span>`
-      : share === false ? `<span class="tag read">Share across devices off</span>` : "");
+  $("keyline").innerHTML = k.ok ? `<span class="tag read">Fleet key</span><span class="mono">fingerprint ${esc(k.fingerprint)}</span>`
+      : `<span class="tag bad">${esc(k.error || "no fleet key")}</span>`;
 
   if (!$("pset").contains(document.activeElement)) {
     let group = "", html = "";
@@ -580,7 +577,7 @@ function renderSet() {
   const n = Object.keys(newSet(t)).length;
   $("ccount").textContent = counts.map(([x, m]) => `${x}: ${m} of ${ctrl.max_parameters}`).join(" · ") + " parameters differ from the defaults";
   $("ccount").className = "count" + (over.length ? " bad" : "");
-  $("cwarn").innerHTML = over.length ? `<div class="warnbox">Too many parameters: ${over.map(([x, m]) => `${x} has ${m}`).join(", ")} different from the defaults; one advertisement holds ${ctrl.max_parameters}. Set some back to their default to send.</div>` : "";
+  $("cwarn").innerHTML = over.length ? `<div class="warnbox">Too many parameters: ${over.map(([x, m]) => `${x} has ${m}`).join(", ")} different from the defaults; one set holds ${ctrl.max_parameters}. Set some back to their default to send.</div>` : "";
   const changed = TYPES.filter((x) => typeChanged(x));
   const anyBad = TYPES.some((x) => badInType(x));
   const send = $("csend");
@@ -589,19 +586,25 @@ function renderSet() {
     : ctrl.sending ? "Sending" : "Send again";
   $("cdiscard").disabled = !TYPES.some((x) => Object.keys(edits[x]).length);
   $("cstop").disabled = !ctrl.sending;
-  $("sendline").innerHTML = (ctrl.sending ? "Sending until Stop. " : "Not sending. ") + TYPES.map((x) => {
+  $("sendline").innerHTML = (ctrl.sending ? "Sending to every beacon in range until Stop. " : "Not sending. ") + TYPES.map((x) => {
     const i = ctrl.types[x];
     if (!i.active) return `${x}: no set`;
-    const air = !ctrl.sending ? "" : i.on_air ? " · on the air" : i.behind.length ? " · waiting for its turn" : " · idle, every beacon current";
-    return `${x} version ${i.active.version}: ${i.current} of ${i.beacons} beacons on it${air}`;
-  }).join(" · ") + (ctrl.publisher_error ? ` · <b style="color:var(--bad)">${esc(ctrl.publisher_error)}</b>` : "");
+    const todo = !ctrl.sending ? "" : i.behind.length ? ` · ${i.behind.length} to go` : " · every beacon on it";
+    const rej = i.rejected.length ? ` · <b style="color:var(--bad)">rejected by ${i.rejected.join(", ")}</b>` : "";
+    return `${x} version ${i.active.version}: ${i.current} of ${i.beacons} beacons on it${todo}${rej}`;
+  }).join(" · ");
 }
 
 function renderControlBeacons() {
   const text = $("cf-text").value.trim().toLowerCase();
   const act = (b) => (ctrl.types[b.type] && ctrl.types[b.type].active ? ctrl.types[b.type].active.version : null);
+  const cmd = (b) => (b.command && b.command.version === act(b) ? b.command : null);
   const state = (b) => b.deactivated ? ["skip", "deactivated"] : act(b) === null ? ["skip", "no set for the type"]
     : b.version === act(b) ? ["read", "on the active version"]
+    : cmd(b) && cmd(b).state === "confirmed" ? ["read", cmd(b).text]
+    : cmd(b) && cmd(b).state === "sending" ? ["next", "receiving the set"]
+    : cmd(b) && cmd(b).state === "rejected" ? ["bad", cmd(b).text]
+    : cmd(b) && cmd(b).state === "failed" ? ["warn", cmd(b).text + ", tried again"]
     : b.rssi === null ? ["skip", "not in range, older version"] : ["warn", "older version, waiting"];
   const rows = ctrl.beacons.filter((b) =>
     ((b.type === "DSA" && $("cf-dsa").checked) || (b.type === "DSL" && $("cf-dsl").checked) || (b.type !== "DSA" && b.type !== "DSL")) &&
@@ -656,7 +659,8 @@ function renderHistory() {
 function renderControl() {
   if (!ctrl) return;
   $("sendpill").hidden = !ctrl.sending;
-  $("sendpill").textContent = ctrl.on_air ? `Sending ${ctrl.on_air} v${ctrl.types[ctrl.on_air].active.version}` : "Sending · idle";
+  const togo = TYPES.reduce((n, x) => n + ctrl.types[x].behind.length, 0);
+  $("sendpill").textContent = togo ? `Sending · ${togo} to go` : "Sending · every beacon current";
   if ($("view-control").hidden) return;
   renderSet();
   renderControlBeacons();

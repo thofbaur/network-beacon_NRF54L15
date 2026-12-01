@@ -157,6 +157,19 @@ void network_command_begin(void)
 	command_batch_active = true;
 }
 
+int network_command_check(uint8_t parameter, uint16_t value)
+{
+	switch (parameter) {
+	case P_RSSI_NETWORK:
+	case P_RSSI_LOCATION:
+		return value > UINT8_MAX ? -EINVAL : 0;
+	case P_TRACKING_ACTIVE:
+		return value > 1U ? -EINVAL : 0;
+	default:
+		return -ENOENT;
+	}
+}
+
 void network_apply_command(uint8_t parameter, uint16_t value)
 {
 	switch (parameter) {

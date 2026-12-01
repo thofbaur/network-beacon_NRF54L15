@@ -97,6 +97,19 @@ MT_TEST(c10_interval_command_changes_blink_period)
 	MT_ASSERT_EQ(1, shim_gpio_output(STATUS_PIN));
 }
 
+/* Q17: a set is checked before anything is applied. */
+MT_TEST(c10_command_check_matches_the_apply_rules)
+{
+	MT_ASSERT_EQ(0, led_command_check(P_MAIN_LED_ACTIVE, 1));
+	MT_ASSERT_EQ(-EINVAL, led_command_check(P_MAIN_LED_ACTIVE, 2));
+	MT_ASSERT_EQ(0, led_command_check(P_MAIN_FIREWORK_ACTIVE, 0));
+	MT_ASSERT_EQ(-EINVAL, led_command_check(P_MAIN_FIREWORK_ACTIVE, 7));
+	MT_ASSERT_EQ(0, led_command_check(P_MAIN_LED_INTERVAL_S, 1));
+	MT_ASSERT_EQ(-EINVAL, led_command_check(P_MAIN_LED_INTERVAL_S, 0));
+	MT_ASSERT_EQ(-ENOENT, led_command_check(P_MAIN_RESET_PARAMS, 0));
+	MT_ASSERT_EQ(-ENOENT, led_command_check(P_BASE_MAIN + 9, 1));
+}
+
 MT_TEST(c10_command_validation)
 {
 	led_init();
@@ -311,6 +324,7 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c10_default_is_no_blinking),
 	MT_CASE(c10_enabled_status_led_blinks_once_per_interval),
 	MT_CASE(c10_interval_command_changes_blink_period),
+	MT_CASE(c10_command_check_matches_the_apply_rules),
 	MT_CASE(c10_command_validation),
 	MT_CASE(c10_parameters_persisted_in_v3_layout),
 	MT_CASE(c10_saved_parameters_loaded_at_init),

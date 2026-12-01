@@ -62,30 +62,39 @@ Settings apply from the next pick.
 The page is served on 127.0.0.1 only and needs no extra package. Ctrl+C in
 the console ends the station.
 
-### Control: parameter sets for the beacons (Release 2.0, Q10)
+### Control: parameter sets for the beacons (Release 2.0: Q10, Q17)
 
 The tab *Control* sends settings to the beacons over the laptop's own
 Bluetooth (`dsa_command.py`). A **parameter set** is the complete
 configuration of one beacon type (DSA or DSL): every parameter not in it
 has its firmware default. Each set gets a version per type (1-255); a beacon
-takes only a higher version, resets to its defaults, applies the set and
-advertises the version it runs.
+takes only a higher version, checks every value, resets to its defaults,
+applies the set and advertises the version it runs.
+
+Each beacon gets its set over a short **command connection** of its own
+(never inside a readout): the station asks for a one-time challenge (`pn`),
+sends the set signed over it (`ps`), and the beacon answers *applied* (after
+the version is saved), *already running*, or *rejected* with the reason
+(MAC, older version, value out of range, ...). A rejected set changes
+nothing on the beacon. About 2 s per beacon; command connections take free
+links before readouts, and run whether the readout is started or not.
 
 - The editor lists every parameter, grouped (Main, Network, Radio, Motion),
   with its default, its value in the active set and a field for the new
   value. *All types* (on by default) puts a change into the set of every
   type. Parameters without effect on a type are greyed out.
-- At most 6 parameters may differ from the defaults per type (one
-  advertisement); above that Send is disabled with a warning.
+- Every parameter fits into one set (the beacon takes up to 32).
 - *Send* gives a changed set the next version; the same set sent again
-  keeps its version. Sending runs until *Stop sending*: the laptop sends a
-  type's set only while a beacon of that type is not on it (beacons
-  marked deactivated do not count) and rotates between the types that
-  still need theirs. Nothing is sent by itself, and a restart does not
-  resume sending.
-- *Beacons* lists every recorded beacon with the version it advertises and
-  its RSSI now; *History* every version with its changes (`Commands.log`
-  next to the readout log).
+  keeps its version. Sending runs until *Stop sending*: every beacon in
+  range whose advertised version is not the active one of its type gets a
+  command connection (beacons marked deactivated are skipped). A beacon
+  that did not answer is tried again after 30 s; one that rejected the set
+  is not tried again until the next version. Nothing is sent by itself,
+  and a restart does not resume sending.
+- *Beacons* lists every recorded beacon with the version it advertises, its
+  RSSI now and the answer to the last set; *History* every version with its
+  changes. `Commands.log` (next to the readout log) keeps the versions and
+  one `result` line per command connection.
 
 The sets are signed with the fleet key (32 hex digits, the same as in the
 beacons' `fleet_key.conf`): `--key-file`, default
@@ -93,10 +102,8 @@ beacons' `fleet_key.conf`): `--key-file`, default
 prints the same at boot. Without the key file only the history and the
 beacons are shown.
 
-Windows' "Share across devices" (Settings > System > Nearby sharing /
-Share across devices) must be off: otherwise Windows' own advertisement
-takes most of the single advertising slot and a set reaches the beacons
-only about 1 s in 5 s. The page shows the setting.
+The station does not advertise; "Share across devices" and other
+Windows settings do not matter for sending sets.
 
 ## Command line
 

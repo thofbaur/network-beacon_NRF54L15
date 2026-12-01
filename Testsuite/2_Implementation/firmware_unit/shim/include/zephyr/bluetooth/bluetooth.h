@@ -113,6 +113,8 @@ struct shim_bt_state {
 	int adv_update_err;
 	int accept_list_err;
 	int enable_err;
+	int rand_err;		/* bt_rand() */
+	uint32_t rand_calls;	/* bt_rand(): bytes are a counter, see shim_bt.c */
 	bt_addr_le_t identity;
 	size_t identity_count;
 };

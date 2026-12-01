@@ -10,6 +10,10 @@ void network_evaluate_contact(uint8_t id, int8_t rssi, bool is_location_tag);
 int network_init(void);
 void network_command_begin(void);
 void network_apply_command(uint8_t parameter, uint16_t value);
+/* Checks one value of a parameter set without applying it: 0, -EINVAL or
+ * -ENOENT (unknown parameter; the reset is not part of a set).
+ */
+int network_command_check(uint8_t parameter, uint16_t value);
 void network_command_commit(void);
 int network_params_load(void);
 int network_params_save(void);

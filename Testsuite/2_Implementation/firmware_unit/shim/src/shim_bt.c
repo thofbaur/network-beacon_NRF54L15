@@ -1,6 +1,7 @@
 #include <stdio.h>
 
 #include <zephyr/bluetooth/bluetooth.h>
+#include <zephyr/bluetooth/crypto.h>
 
 struct shim_bt_state shim_bt;
 
@@ -196,4 +197,40 @@ uint16_t shim_bt_build_adv(uint8_t *out, size_t out_size, const char *name,
 		pos += mfg_len;
 	}
 	return (uint16_t)pos;
+}
+
+int bt_rand(void *buf, size_t len)
+{
+	uint8_t *out = buf;
+
+	if (shim_bt.rand_err) {
+		return shim_bt.rand_err;
+	}
+	shim_bt.rand_calls++;
+	for (size_t i = 0; i < len; i++) {
+		out[i] = (uint8_t)(shim_bt.rand_calls * 16U + i);
+	}
+	return 0;
+}
+
+#include <zephyr/bluetooth/conn.h>
+
+#define SHIM_CONN_CB_MAX 8
+static const struct bt_conn_cb *conn_cbs[SHIM_CONN_CB_MAX];
+static size_t conn_cb_count;
+
+void shim_bt_conn_cb_register(const struct bt_conn_cb *cb)
+{
+	if (conn_cb_count < SHIM_CONN_CB_MAX) {
+		conn_cbs[conn_cb_count++] = cb;
+	}
+}
+
+void shim_bt_conn_recycled(void)
+{
+	for (size_t i = 0; i < conn_cb_count; i++) {
+		if (conn_cbs[i]->recycled) {
+			conn_cbs[i]->recycled();
+		}
+	}
 }

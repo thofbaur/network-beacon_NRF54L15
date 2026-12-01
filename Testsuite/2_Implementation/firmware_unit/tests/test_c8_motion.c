@@ -65,6 +65,19 @@ MT_TEST(c8_init_without_sensor_reports_motion_unavailable)
 	MT_ASSERT(device_get_radio_status() & RADIO_STATUS_MOTION_UNAVAILABLE);
 }
 
+/* Q17: a set is checked before anything is applied. */
+MT_TEST(c8_command_check_matches_the_apply_rules)
+{
+	MT_ASSERT_EQ(0, motion_command_check(P_MOTION_ACTIVE, 0));
+	MT_ASSERT_EQ(0, motion_command_check(P_MOTION_ACTIVE, 1));
+	MT_ASSERT_EQ(-EINVAL, motion_command_check(P_MOTION_ACTIVE, 2));
+	MT_ASSERT_EQ(0, motion_command_check(P_MOTION_INACTIVITY_TIMEOUT_S, 65535));
+	MT_ASSERT_EQ(-EINVAL, motion_command_check(P_MOTION_INACTIVITY_TIMEOUT_S, 0));
+	MT_ASSERT_EQ(-ENOENT, motion_command_check(P_MOTION_RESET_PARAMS, 0));
+	MT_ASSERT_EQ(-ENOENT, motion_command_check(P_BASE_MOTION + 5, 1));
+	MT_ASSERT_EQ(0, fake_settings_save_count());
+}
+
 MT_TEST(c8_active_command_accepts_0_and_1_only)
 {
 	uint8_t active;
@@ -159,6 +172,7 @@ MT_TEST(c8_save_failure_sets_param_fault)
 
 MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c8_init_without_sensor_reports_motion_unavailable),
+	MT_CASE(c8_command_check_matches_the_apply_rules),
 	MT_CASE(c8_active_command_accepts_0_and_1_only),
 	MT_CASE(c8_timeout_command_rejects_zero),
 	MT_CASE(c8_commit_saves_only_on_change),

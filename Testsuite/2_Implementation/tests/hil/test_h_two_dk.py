@@ -1,14 +1,12 @@
 """H1-H14 - hardware tests with DK A (beacon under test) and DK B in a
 changing role: Beacon partner, Base, or Scan_New_Tags. Parameter sets come
-from the laptop's own Bluetooth (Release 2.0, Q10; hil/laptop.py), which
-replaced the Control DK. See 1_Specification/H_hil_two_dk.md.
+from the laptop's own Bluetooth over a command connection (Release 2.0: Q10,
+Q17; hil/laptop.py), which replaced the Control DK. See 1_Specification/H_hil_two_dk.md.
 """
 
 from __future__ import annotations
 
 import csv
-import hashlib
-import hmac
 import time
 
 import pytest
@@ -36,16 +34,21 @@ COMMAND_TABLE = [
 @pytest.mark.parametrize("param, valid, rtt, invalid", COMMAND_TABLE, ids=[c[0] for c in COMMAND_TABLE])
 def test_h1_parameter_applied_and_invalid_rejected(hil_beacon, laptop, param, valid, rtt, invalid):
     """The laptop's encoder refuses invalid values, so they are signed here
-    directly: the beacon must reject them on its own as well."""
+    directly: the beacon must reject them on its own as well (the whole set,
+    Q17), and keep the version it runs."""
     dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
-    laptop.send(dut, a, {param: valid}, expect=rtt)
+    version = laptop.send(dut, a, {param: valid}, expect=rtt)
     if invalid is not None:
-        version = laptop.advertised_version(a) + 1
-        body = bytearray(laptop.payload({}, "DSA", version)[:-6])
-        body += bytes([laptop.dc.BY_KEY[param].code]) + invalid.to_bytes(2, "big")
-        payload = bytes(body) + hmac.new(laptop.key, bytes(body), hashlib.sha256).digest()[:6]
-        laptop.send_raw(dut, payload, rf"Parameter set accepted: DSA version {version}\b")
-        assert any("Rejecting" in line for line in dut.lines), "the beacon must reject the invalid value itself"
+        code = laptop.dc.BY_KEY[param].code
+
+        async def steps(s):
+            ch = await s.challenge()
+            return await s.set(laptop.raw_set(ch, version + 1, [(code, invalid)]))
+
+        dut.clear()
+        result = laptop.session(a, steps)
+        assert (result.code, result.running, result.detail) == (laptop.dc.VALUE, version, code), result.text
+        dut.wait_for(rf"parameter 0x{code:02x} value invalid", 5)
     laptop.reset(dut, a)
 
 
@@ -62,8 +65,8 @@ def test_h2_manual_eco_mode_round_trip(hil_beacon, laptop):
     dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
     laptop.send(dut, a, {"P_ECO_SCAN_PERIOD_S": 10, "P_SET_RAD_ACTIVE": 0})
     time.sleep(5)
-    # In eco mode scanning runs in bursts every 10 s; the next set reaches
-    # the beacon in one of them.
+    # In eco mode scanning runs in bursts every 10 s; the next set comes
+    # over a connection and does not wait for a burst (Q17).
     laptop.send(dut, a, {"P_ECO_SCAN_PERIOD_S": 10})  # high activity again: the default
     result = ble.readout(hil_beacon.advert_a())
     assert len(result.eco_sessions) == 1, "leaving eco mode must log one eco session"

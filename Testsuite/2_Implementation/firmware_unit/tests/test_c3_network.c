@@ -231,6 +231,21 @@ MT_TEST(c3_rssi_command_validation)
 	MT_ASSERT_EQ(1, contacts());
 }
 
+/* Q17: a set is checked before anything is applied. */
+MT_TEST(c3_command_check_matches_the_apply_rules)
+{
+	MT_ASSERT_EQ(0, network_command_check(P_RSSI_NETWORK, 0));
+	MT_ASSERT_EQ(0, network_command_check(P_RSSI_NETWORK, 255));
+	MT_ASSERT_EQ(-EINVAL, network_command_check(P_RSSI_NETWORK, 256));
+	MT_ASSERT_EQ(0, network_command_check(P_RSSI_LOCATION, 255));
+	MT_ASSERT_EQ(-EINVAL, network_command_check(P_RSSI_LOCATION, 300));
+	MT_ASSERT_EQ(0, network_command_check(P_TRACKING_ACTIVE, 1));
+	MT_ASSERT_EQ(-EINVAL, network_command_check(P_TRACKING_ACTIVE, 2));
+	MT_ASSERT_EQ(-ENOENT, network_command_check(P_NETWORK_RESET_PARAMS, 0));
+	MT_ASSERT_EQ(-ENOENT, network_command_check(P_BASE_NETWORK + 1, 0));
+	MT_ASSERT_EQ(0, fake_settings_save_count());
+}
+
 MT_TEST(c3_tracking_command_rejects_values_above_1)
 {
 	MT_ASSERT_EQ(0, network_init());
@@ -619,6 +634,7 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c3_contact_record_encodes_id_uptime_and_rssi_magnitude),
 	MT_CASE(c3_contact_uptime_is_low_24_bits),
 	MT_CASE(c3_rssi_command_validation),
+	MT_CASE(c3_command_check_matches_the_apply_rules),
 	MT_CASE(c3_tracking_command_rejects_values_above_1),
 	MT_CASE(c3_commit_saves_only_when_parameters_change),
 	MT_CASE(c3_reset_command_restores_defaults),

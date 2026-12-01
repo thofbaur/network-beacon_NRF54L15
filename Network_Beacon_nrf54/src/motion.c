@@ -292,6 +292,18 @@ void motion_command_begin(void)
 	command_batch_active = true;
 }
 
+int motion_command_check(uint8_t parameter, uint16_t value)
+{
+	switch (parameter) {
+	case P_MOTION_ACTIVE:
+		return value > 1U ? -EINVAL : 0;
+	case P_MOTION_INACTIVITY_TIMEOUT_S:
+		return value == 0U ? -EINVAL : 0;
+	default:
+		return -ENOENT;
+	}
+}
+
 void motion_apply_command(uint8_t parameter, uint16_t value)
 {
 	switch (parameter) {

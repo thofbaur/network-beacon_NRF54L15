@@ -81,6 +81,10 @@ struct radio_params {
 static struct radio_params params_radio;
 static struct radio_params command_old_params_radio;
 static bool command_batch_active;
+/* radio_apply_mode_locked() ran while a central was connected: the restart
+ * after the link applies the whole mode (radio_recycled()).
+ */
+static bool mode_changed_while_connected;
 static bool eco_override_active;
 static bool eco_scan_burst_active;
 /* Tracks the mode radio_apply_mode_locked() last actually applied, so eco
@@ -147,19 +151,24 @@ static int radio_params_validate(const struct radio_params *params);
 BUILD_ASSERT(CONFIG_DSA_ECO_SCAN_INTERVAL_MS % 1000 == 0,
 	     "Eco scan burst period must use whole seconds");
 
-void set_radio_params_init(void)
+static void radio_params_defaults(struct radio_params *p)
 {
-	params_radio.adv_interval_min 		= CONNECTABLE_ADV_INTERVAL_MIN;
-	params_radio.adv_interval_max 		= CONNECTABLE_ADV_INTERVAL_MAX;
-	params_radio.adv_interval_min_eco 	= CONNECTABLE_ADV_INTERVAL_MIN_ECO;
-	params_radio.adv_interval_max_eco 	= CONNECTABLE_ADV_INTERVAL_MAX_ECO;
-	params_radio.scan_interval 		= (uint16_t)SCAN_INTERVAL;
-	params_radio.scan_window 		= (uint16_t)SCAN_WINDOW;
-	params_radio.eco_scan_window 		= (uint16_t)ECO_SCAN_WINDOW;
-	params_radio.eco_scan_period_s 	= CONFIG_DSA_ECO_SCAN_INTERVAL_MS / 1000;
-	params_radio.mode =
+	p->adv_interval_min 		= CONNECTABLE_ADV_INTERVAL_MIN;
+	p->adv_interval_max 		= CONNECTABLE_ADV_INTERVAL_MAX;
+	p->adv_interval_min_eco 	= CONNECTABLE_ADV_INTERVAL_MIN_ECO;
+	p->adv_interval_max_eco 	= CONNECTABLE_ADV_INTERVAL_MAX_ECO;
+	p->scan_interval 		= (uint16_t)SCAN_INTERVAL;
+	p->scan_window 			= (uint16_t)SCAN_WINDOW;
+	p->eco_scan_window 		= (uint16_t)ECO_SCAN_WINDOW;
+	p->eco_scan_period_s 		= CONFIG_DSA_ECO_SCAN_INTERVAL_MS / 1000;
+	p->mode =
 		IS_ENABLED(CONFIG_DSA_RADIO_DEFAULT_HIGH_ACTIVITY) ?
 			HIGH_ACTIVITY : ECO_ACTIVITY;
+}
+
+void set_radio_params_init(void)
+{
+	radio_params_defaults(&params_radio);
 }
 
 static bool parse_advertisement_cb(struct bt_data *data, void *user_data)
@@ -201,72 +210,78 @@ void radio_command_begin(void)
 	command_batch_active = true;
 }
 
-static void radio_apply_command(uint8_t parameter, uint16_t value)
+/* One radio parameter into p: 0, -EINVAL (value) or -ENOENT (unknown;
+ * P_RADIO_RESET_PARAMS is not a value and is handled by the caller).
+ */
+static int radio_param_set_value(struct radio_params *p, uint8_t parameter,
+				 uint16_t value)
 {
-	int err;
 	uint16_t converted;
 
 	switch (parameter) {
 	case P_ADV_INTERVAL_MS:
-		err = adv_ms_to_units(value, &converted);
-		if (err) {
-			printk("Rejecting invalid advertising interval %u ms\n", value);
-			return;
+		if (adv_ms_to_units(value, &converted)) {
+			return -EINVAL;
 		}
-		params_radio.adv_interval_min = converted;
-		params_radio.adv_interval_max = converted;
-		break;
+		p->adv_interval_min = converted;
+		p->adv_interval_max = converted;
+		return 0;
 	case P_ADV_INTERVAL_ECO_MS:
-		err = adv_ms_to_units(value, &converted);
-		if (err) {
-			printk("Rejecting invalid eco advertising interval %u ms\n",
-			       value);
-			return;
+		if (adv_ms_to_units(value, &converted)) {
+			return -EINVAL;
 		}
-		params_radio.adv_interval_min_eco = converted;
-		params_radio.adv_interval_max_eco = converted;
-		break;
+		p->adv_interval_min_eco = converted;
+		p->adv_interval_max_eco = converted;
+		return 0;
 	case P_SCAN_INTERVAL_MS:
-		err = scan_ms_to_units(value, &converted);
-		if (err) {
-			printk("Rejecting invalid scan interval %u ms\n", value);
-			return;
+		if (scan_ms_to_units(value, &converted)) {
+			return -EINVAL;
 		}
-		params_radio.scan_interval = converted;
-		break;
+		p->scan_interval = converted;
+		return 0;
 	case P_ECO_SCAN_PERIOD_S:
 		if (value == 0U) {
-			printk("Rejecting zero eco scan burst period\n");
-			return;
+			return -EINVAL;
 		}
-		params_radio.eco_scan_period_s = value;
-		break;
+		p->eco_scan_period_s = value;
+		return 0;
 	case P_SCAN_WINDOW_MS:
-		err = scan_ms_to_units(value, &converted);
-		if (err) {
-			printk("Rejecting invalid scan window %u ms\n", value);
-			return;
+		if (scan_ms_to_units(value, &converted)) {
+			return -EINVAL;
 		}
-		params_radio.scan_window = converted;
-		break;
+		p->scan_window = converted;
+		return 0;
 	case P_ECO_SCAN_WINDOW_MS:
-		err = scan_ms_to_units(value, &converted);
-		if (err) {
-			printk("Rejecting invalid eco scan burst window %u ms\n",
-			       value);
-			return;
+		if (scan_ms_to_units(value, &converted)) {
+			return -EINVAL;
 		}
-		params_radio.eco_scan_window = converted;
-		break;
-	case P_RADIO_RESET_PARAMS:
-		set_radio_params_init();
-		break;
+		p->eco_scan_window = converted;
+		return 0;
 	case P_SET_RAD_ACTIVE:
-		params_radio.mode = value ? HIGH_ACTIVITY : ECO_ACTIVITY;
-		break;
+		if (value > 1U) {
+			return -EINVAL;
+		}
+		p->mode = value ? HIGH_ACTIVITY : ECO_ACTIVITY;
+		return 0;
 	default:
+		return -ENOENT;
+	}
+}
+
+static void radio_apply_command(uint8_t parameter, uint16_t value)
+{
+	int err;
+
+	if (parameter == P_RADIO_RESET_PARAMS) {
+		set_radio_params_init();
+		return;
+	}
+	err = radio_param_set_value(&params_radio, parameter, value);
+	if (err == -ENOENT) {
 		printk("Unknown radio parameter 0x%02x value %u\n", parameter, value);
-		break;
+	} else if (err) {
+		printk("Rejecting invalid radio parameter 0x%02x value %u\n",
+		       parameter, value);
 	}
 }
 
@@ -287,6 +302,7 @@ static void radio_apply_command(uint8_t parameter, uint16_t value)
 static uint8_t radio_apply_mode_locked(uint8_t mode)
 {
 	int err;
+	bool connected;
 	uint8_t errors = 0;
 
 	if (mode != last_applied_mode) {
@@ -312,10 +328,20 @@ static uint8_t radio_apply_mode_locked(uint8_t mode)
 	}
 	eco_scan_burst_active = false;
 
-	err = bt_le_adv_stop();
-	if (err && err != -EALREADY) {
-		printk("Advertising stop before mode change failed (err %d)\n", err);
-		errors |= BLE_UPDATE_ADV_ERROR;
+	/* While a central is connected (a parameter set over a command
+	 * connection, Q17, or the motion override during a readout) the
+	 * beacon does not advertise and cannot start connectable advertising
+	 * (one connection at most): only adv_params change, and
+	 * radio_recycled() starts advertising with them after the link.
+	 */
+	connected = nus_is_connected();
+	mode_changed_while_connected = connected;
+	if (!connected) {
+		err = bt_le_adv_stop();
+		if (err && err != -EALREADY) {
+			printk("Advertising stop before mode change failed (err %d)\n", err);
+			errors |= BLE_UPDATE_ADV_ERROR;
+		}
 	}
 
 	if (mode == ECO_ACTIVITY) {
@@ -326,10 +352,12 @@ static uint8_t radio_apply_mode_locked(uint8_t mode)
 		adv_params.interval_max = params_radio.adv_interval_max;
 	}
 
-	err = bt_le_adv_start(&adv_params, ad, ARRAY_SIZE(ad), NULL, 0);
-	if (err && err != -EALREADY) {
-		printk("Advertising start failed (err %d)\n", err);
-		errors |= BLE_UPDATE_ADV_ERROR;
+	if (!connected) {
+		err = bt_le_adv_start(&adv_params, ad, ARRAY_SIZE(ad), NULL, 0);
+		if (err && err != -EALREADY) {
+			printk("Advertising start failed (err %d)\n", err);
+			errors |= BLE_UPDATE_ADV_ERROR;
+		}
 	}
 
 	scan_params.type = BT_LE_SCAN_TYPE_PASSIVE;
@@ -547,11 +575,62 @@ int radio_params_save(void)
 	return err;
 }
 
-/* Applies a complete parameter set (param_set.c, after its MAC and version
- * checks): every domain back to its firmware defaults, then the triples, all
- * in one command batch per domain, so each domain validates and saves once.
- * A rejected value keeps that parameter at its default (logged by the
- * domain).
+int radio_check_parameter_set(const uint8_t *triples, uint8_t count,
+			      uint8_t *bad_parameter)
+{
+	struct radio_params trial;
+	uint8_t last_radio = 0;
+
+	radio_params_defaults(&trial);
+	*bad_parameter = 0;
+	for (uint8_t i = 0; i < count; i++) {
+		uint8_t parameter = triples[3 * i];
+		uint16_t value = sys_get_be16(&triples[3 * i + 1]);
+		int err;
+
+		for (uint8_t j = 0; j < i; j++) {
+			if (triples[3 * j] == parameter) {
+				*bad_parameter = parameter;
+				return -EBADMSG;
+			}
+		}
+		switch (parameter & P_BASE_MASK) {
+		case P_BASE_MAIN:
+			err = led_command_check(parameter, value);
+			break;
+		case P_BASE_NETWORK:
+			err = network_command_check(parameter, value);
+			break;
+		case P_BASE_RADIO:
+			err = radio_param_set_value(&trial, parameter, value);
+			last_radio = parameter;
+			break;
+		case P_BASE_MOTION:
+			err = motion_command_check(parameter, value);
+			break;
+		default:
+			err = -ENOENT;
+			break;
+		}
+		if (err) {
+			*bad_parameter = parameter;
+			return err;
+		}
+	}
+	/* Values that are valid alone but not together (scan window above
+	 * the scan interval).
+	 */
+	if (radio_params_validate(&trial)) {
+		*bad_parameter = last_radio;
+		return -EINVAL;
+	}
+	return 0;
+}
+
+/* Applies a complete parameter set (param_set.c, after
+ * radio_check_parameter_set() and its MAC and version checks): every domain
+ * back to its firmware defaults, then the triples, all in one command batch
+ * per domain, so each domain saves once.
  */
 void radio_apply_parameter_set(const uint8_t *triples, uint8_t count)
 {
@@ -619,17 +698,15 @@ static void scan_cb(const bt_addr_le_t *addr, int8_t rssi, uint8_t adv_type,
 		.action = ACTION_NONE,
 	};
 
-	net_buf_simple_clone(buf, &ad_temp);
-	bt_data_parse(&ad_temp, parse_advertisement_cb, &parsed);
-
+	/* Contacts only from known beacons; parameter sets come over a
+	 * command connection (Q17), not in advertisements.
+	 */
 	if (!known_device(addr)) {
-		/* A parameter set carries no name (common_include.h). */
-		if (!parsed.name_found && parsed.manufacturer_found) {
-			param_set_offer(parsed.manufacturer_data,
-					parsed.manufacturer_len);
-		}
 		return;
 	}
+
+	net_buf_simple_clone(buf, &ad_temp);
+	bt_data_parse(&ad_temp, parse_advertisement_cb, &parsed);
 
 	if (parsed.name_found) {
 		switch (parsed.action) {
@@ -907,10 +984,22 @@ static void radio_disconnected(struct bt_conn *conn, uint8_t reason)
 static void radio_recycled(void)
 {
 	int err;
+	uint8_t update_errors;
 
 	printk("Connection object recycled, restarting advertising\n");
 	k_mutex_lock(&radio_operation_lock, K_FOREVER);
-	err = bt_le_adv_start(&adv_params, ad, ARRAY_SIZE(ad), NULL, 0);
+	if (mode_changed_while_connected) {
+		/* The mode changed during the link (Q17): scanning may have been
+		 * started while connected, and advertising does not start
+		 * alongside it then (bench 2026-11-30: err -13). Apply the
+		 * whole mode as at boot: advertising first, then scanning.
+		 */
+		update_errors = radio_apply_mode_locked(
+			eco_override_active ? ECO_ACTIVITY : params_radio.mode);
+		err = (update_errors & BLE_UPDATE_ADV_ERROR) ? -EIO : 0;
+	} else {
+		err = bt_le_adv_start(&adv_params, ad, ARRAY_SIZE(ad), NULL, 0);
+	}
 	k_mutex_unlock(&radio_operation_lock);
 	if (err) {
 		printk("Advertising failed to restart (err %d)\n", err);

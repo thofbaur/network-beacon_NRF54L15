@@ -1,4 +1,6 @@
 /* Fake of the motion.c entry points used by radio.c. */
+#include "common_include.h"
+#include <errno.h>
 #include <stdint.h>
 
 #include "fake_peers.h"
@@ -20,4 +22,17 @@ void motion_apply_command(uint8_t parameter, uint16_t value)
 void motion_command_commit(void)
 {
 	fake_peers.motion_commit++;
+}
+
+/* The real ranges (motion.c), so a set is checked as on the beacon. */
+int motion_command_check(uint8_t parameter, uint16_t value)
+{
+	switch (parameter) {
+	case P_MOTION_ACTIVE:
+		return value > 1U ? -EINVAL : 0;
+	case P_MOTION_INACTIVITY_TIMEOUT_S:
+		return value == 0U ? -EINVAL : 0;
+	default:
+		return -ENOENT;
+	}
 }

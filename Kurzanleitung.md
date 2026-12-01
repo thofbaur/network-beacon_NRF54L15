@@ -30,6 +30,6 @@ Kombitest:
 # Setting parameters (Release 2.0)
 - The Control DK (`Network_Control_nrf54`, `DSZ`) is retired; tags from Release 2.0 ignore `DSZ`.
 - Start the laptop station: `python Network_Logger+BT_PC/station_gui.py`, tab *Control*.
-- Check the fleet key fingerprint (shown on the page; an RTT build of the tag prints the same at boot) and that "Share across devices" is off in the Windows settings.
-- Choose the type (DSA or DSL), enter the new values (at most 6 may differ from the defaults), press *Send*. The laptop sends until *Stop sending*; the *Beacons* table shows which tag runs which version.
+- Check the fleet key fingerprint (shown on the page; an RTT build of the tag prints the same at boot).
+- Choose the type (DSA or DSL), enter the new values, press *Send*. Every tag in range gets the set over a short connection of its own (about 2 s per tag) and answers *applied* or why it rejected it; tags out of range get it when they are heard again, until *Stop sending*. The *Beacons* table shows which tag runs which version and the last answer.
 - No address needs to be added to `radio_ids.c`: the tags check the set's signature.
