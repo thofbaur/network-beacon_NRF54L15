@@ -72,6 +72,13 @@ used it with DK B as a simultaneous reference.
 
 | | |
 |---|---|
+| Input | `beacon_hil` with `hil_flash.conf` (30 000 synthetic contacts: flash blocks are written) and `CONFIG_DSA_DEV_WATCHDOG_HANG_TRIGGER=y`, flash erased; after the fill the test-only NUS command `hg` blocks the transfer queue for good; readout of the header afterwards |
+| Requirements | DK A, Bluetooth |
+| Automated | ⚙️ (S2, 2026-12-01) |
+| Implementation | `2_Implementation/tests/hil/test_f_dk_a.py::test_f4_watchdog_recovers_from_hang` |
+| Expected result | `Watchdog started: timeout 60000 ms`; after `hg` only `Watchdog not fed: … transfer waiting …`; reboot within 60 s + one 15 s feed round (+5 s); after the reboot the beacon advertises again and reports more contacts than one boot's fill (the flash blocks of the first boot survived). 2026-12-01 on DK B by hand: reboot 64 s after the hang, readout afterwards finished. |
+
+---|---|
 | Input | Image with watchdog and a test-only hang trigger; the trigger fired over RTT; readout afterwards |
 | Requirements | **Prerequisite:** watchdog + hang trigger (open decision). DK A. |
 | Automated | ⚙️ once implemented; skipped with `PREREQUISITE MISSING` until `CONFIG_WATCHDOG=y` |

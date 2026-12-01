@@ -21,10 +21,12 @@ repository, read as they are at test time.
 | Case | Input | Expected result |
 |---|---|---|
 | `test_a1_flag_values_match_logger[<flag>]` (8 flags) | `#define DSA_NUS_FLAG_*` from the header; logger constant of the same name and `DSA_NUS_FLAGS` table | Each value in the header equals the logger constant, and the logger's name table maps the value back to that name. |
-| `test_a1_logger_knows_no_extra_flags` | Set of the 8 header flag values; keys of `DSA_NUS_FLAGS` | The logger knows exactly these 8 flags. |
+| `test_a1_logger_knows_no_extra_flags` | Set of the 9 header flag values; keys of `DSA_NUS_FLAGS` | The logger knows exactly these 9 flags (with `DSA_NUS_FLAG_HEADER_V2`, S6). |
 | `test_a1_flags_are_unique` | The 8 header flag values | No two flags share a value. |
 | `test_a1_ack_magic_cannot_collide` | `DSA_NUS_ACK_MAGIC`; flag values; characters `'s'`, `'t'` | Magic is `0xAC`, differs from every flag and from the `"st"` start command. |
 | `test_a1_fixed_payload_lengths_match_base[...]` | Logger `DSA_NUS_PAYLOAD_LENGTHS`; Base `DSA_TIME_LEN`, `DSA_VOLTAGE_LEN`, `DSA_CONTROL_LEN`, `DSA_TIME_CONTACT_VOLTAGE_LEN` | TIME 4, VOLTAGE 2, CONTROL 8, TIME_CONTACTS_VOLTAGE 9 in both. |
+| `test_a1_header_v2_layout_matches_logger` | `HEADER_V2_*` of `common_include.h`; logger length; `frames.header_v2` | Length 24 in both; offsets 0, 4, 7, 9, 11, 12, 15, 18; the first 9 payload bytes equal 0x05's. |
+| `test_a1_reset_causes_match_logger` | `RESET_CAUSE_*` of `common_include.h`; `RESET_CAUSES` of the logger | Same values and names. |
 | `test_a1_connect_status_payload_is_one_byte` | Logger length for `DSA_NUS_FLAG_CONNECT_STATUS` | 1. |
 | `test_a1_entry_sizes_agree[...]` | Logger `DSA_DATA_SET_LEN` / `DSA_SELF_REPORT_ENTRY_LEN` / `DSA_ECO_LOG_ENTRY_LEN`; Base `*_SET_LEN`; beacon `NETWORK_CONTACT_ENTRY_SIZE` / `SELF_REPORT_ENTRY_SIZE` / `ECO_LOG_ENTRY_SIZE` | 5 / 3 / 6 bytes, identical in all three. |
 | `test_a1_logger_frame_limit_matches_base_mtu` | Logger `MAX_NUS_RAW_PAYLOAD_LEN`; `CONFIG_BT_L2CAP_TX_MTU` in Base `prj.conf` | Both 247. |

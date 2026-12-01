@@ -13,6 +13,7 @@
 #include <zephyr/sys/util.h>
 
 #include <zephyr/bluetooth/bluetooth.h>
+#include <app_version.h>
 
 #include "radio.h"
 #include "network.h"
@@ -22,6 +23,8 @@
 #include "development_validation.h"
 #include "motion.h"
 #include "eco_log.h"
+#include "beacon_watchdog.h"
+#include "boot_info.h"
 
 int main(void)
 {
@@ -29,6 +32,10 @@ int main(void)
 
 
 	printk("Starting DSA Network Beacon\n");
+	/* Q5: version (VERSION file) and git state of the build */
+	printk("version %s %s\n", APP_VERSION_STRING, STRINGIFY(APP_BUILD_VERSION));
+	/* S6: reset cause and boot count, before anything can reset again */
+	(void)boot_info_init();
 	led_init();
 	err = self_report_init();
 	if (err) {
@@ -68,6 +75,14 @@ int main(void)
 		printk("Radio start failed (err %d)\n", err);
 		return err;
 	}
+
+#if defined(CONFIG_DSA_WATCHDOG)
+	/* S2: after the radio runs, so the first round sees advertising. */
+	err = beacon_watchdog_init();
+	if (err) {
+		printk("Watchdog start failed (err %d)\n", err);
+	}
+#endif
 
 #if defined(CONFIG_DSA_DEV_SYNTHETIC_CONTACTS)
 	development_validation_fill_random_contacts(

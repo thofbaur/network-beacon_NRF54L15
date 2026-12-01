@@ -34,5 +34,10 @@ void network_development_validation_append_contact(uint8_t id,
 bool network_development_validation_flush_due(void);
 #endif
 int network_get_contact_count(uint32_t *count);
+/* S6: contacts lost (RAM or flash full) and not yet reported. A readout
+ * header reports the value; after "finished" the reported part is cleared
+ * with network_discarded_contacts_reported(). */
+uint32_t network_get_discarded_contacts(void);
+void network_discarded_contacts_reported(uint32_t reported);
 
 #endif /* NETWORK_H */

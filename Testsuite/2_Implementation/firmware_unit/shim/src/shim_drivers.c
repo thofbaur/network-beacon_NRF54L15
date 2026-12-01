@@ -211,3 +211,70 @@ int flash_get_page_info_by_offs(const struct device *dev, off_t offset,
 	info->index = (uint32_t)(offset / (off_t)flash_page_size);
 	return 0;
 }
+
+/* ---- watchdog (S2) ----------------------------------------------------- */
+#include <zephyr/drivers/watchdog.h>
+
+struct shim_wdt_state shim_wdt;
+
+void shim_wdt_reset(void)
+{
+	memset(&shim_wdt, 0, sizeof(shim_wdt));
+}
+
+int wdt_install_timeout(const struct device *dev, const struct wdt_timeout_cfg *cfg)
+{
+	ARG_UNUSED(dev);
+	if (shim_wdt.install_err) {
+		return shim_wdt.install_err;
+	}
+	shim_wdt.installs++;
+	shim_wdt.timeout_ms = cfg->window.max;
+	shim_wdt.flags = cfg->flags;
+	return 0;
+}
+
+int wdt_setup(const struct device *dev, uint8_t options)
+{
+	ARG_UNUSED(dev);
+	if (shim_wdt.setup_err) {
+		return shim_wdt.setup_err;
+	}
+	shim_wdt.setups++;
+	shim_wdt.options = options;
+	return 0;
+}
+
+int wdt_feed(const struct device *dev, int channel_id)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(channel_id);
+	shim_wdt.feeds++;
+	return 0;
+}
+
+/* ---- hwinfo (S6) ------------------------------------------------------- */
+#include <zephyr/drivers/hwinfo.h>
+
+struct shim_hwinfo_state shim_hwinfo;
+
+void shim_hwinfo_reset(void)
+{
+	memset(&shim_hwinfo, 0, sizeof(shim_hwinfo));
+}
+
+int hwinfo_get_reset_cause(uint32_t *cause)
+{
+	if (shim_hwinfo.get_err) {
+		return shim_hwinfo.get_err;
+	}
+	*cause = shim_hwinfo.cause;
+	return 0;
+}
+
+int hwinfo_clear_reset_cause(void)
+{
+	shim_hwinfo.clears++;
+	shim_hwinfo.cause = 0;
+	return 0;
+}

@@ -98,6 +98,11 @@ int network_storage_get_contact_count(uint32_t *count)
 	return flash_ring_store_get_count(&network_store, count);
 }
 
+uint32_t network_storage_take_discarded(void)
+{
+	return flash_ring_store_take_discarded(&network_store);
+}
+
 bool network_storage_is_full(void)
 {
 	bool full;

@@ -66,6 +66,42 @@ config DSA_DEV_ECO_LED_INDICATOR
 	  conservation by keeping an LED powered. Keep this disabled for
 	  production firmware.
 
+config DSA_DEV_WATCHDOG_HANG_TRIGGER
+	bool "NUS command \"hg\" blocks the transfer queue (watchdog test)"
+	default n
+	depends on DSA_WATCHDOG
+	help
+	  Test only (Testsuite F4): the NUS command "hg" blocks the transfer
+	  work queue for good, so the watchdog must reset the beacon. Keep
+	  this disabled for production firmware (E3 checks it).
+
+endmenu
+
+menu "DSA watchdog"
+
+config DSA_WATCHDOG
+	bool "Hardware watchdog (S2)"
+	default y
+	depends on WATCHDOG
+	help
+	  Watchdog running in sleep, fed only while the storage queue, the
+	  NUS transfer queue and advertising work (beacon_watchdog.c).
+
+config DSA_WATCHDOG_TIMEOUT_MS
+	int "Watchdog timeout in milliseconds"
+	depends on DSA_WATCHDOG
+	default 60000
+	range 10000 600000
+
+config DSA_WATCHDOG_FEED_INTERVAL_MS
+	int "Watchdog feed round interval in milliseconds"
+	depends on DSA_WATCHDOG
+	default 15000
+	range 1000 300000
+	help
+	  At most a quarter of the timeout: a queue may miss a few rounds
+	  during a long legitimate operation (a full readout) without a reset.
+
 endmenu
 
 menu "DSA LED behavior"

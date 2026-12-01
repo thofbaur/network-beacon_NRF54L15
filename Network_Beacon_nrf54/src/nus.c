@@ -19,6 +19,7 @@
 #include "eco_log.h"
 #include "network.h"
 #include "param_set.h"
+#include "readout_header.h"
 #include "self_report.h"
 
 #define NUS_ATT_NOTIFY_HEADER_LEN 3
@@ -28,8 +29,6 @@
 #define NUS_SEND_CONFIRM_TIMEOUT_MS 5000
 #define NUS_TRANSFER_STACK_SIZE 2048
 #define NUS_TRANSFER_PRIORITY 5
-#define NUS_CONTACT_COUNT_SIZE 3U
-#define NUS_CONTACT_COUNT_MAX 0x00ffffffU
 #define NUS_DATA_PACKET_HEADER_SIZE 2U
 #define NUS_ECO_LOG_PACKET_HEADER_SIZE 2U
 #define NUS_SELF_REPORT_PACKET_HEADER_SIZE 2U
@@ -92,6 +91,18 @@ static K_SEM_DEFINE(nus_ack_sem, 0, 1);
 static K_MUTEX_DEFINE(nus_state_lock);
 K_THREAD_STACK_DEFINE(transfer_stack, NUS_TRANSFER_STACK_SIZE);
 static struct k_work_q transfer_work_q;
+
+#if defined(CONFIG_DSA_DEV_WATCHDOG_HANG_TRIGGER)
+static void hang_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	for (;;) {
+		k_sleep(K_FOREVER);
+	}
+}
+
+static K_WORK_DEFINE(hang_work, hang_handler);
+#endif
 
 static bool nus_connection_ready(struct bt_conn *conn)
 {
@@ -393,32 +404,31 @@ static void request_connection_params(struct bt_conn *conn)
 	}
 }
 
-static int send_uptime_contacts_voltage(struct bt_conn *conn)
+/* Readout header: 0x05 (timer, contacts, voltage) as before, so the DK Base,
+ * the UART logger and the postprocessing read a readout as they always did,
+ * then header v2 (S6) with the same three fields and the new ones; readers
+ * that do not know 0x0A pass it on as an unknown message.
+ * *discarded_out: the discard count header v2 reported. */
+static int send_header(struct bt_conn *conn, uint32_t *discarded_out)
 {
 	int err;
-	uint16_t voltage_mv = UINT16_MAX;
-	uint32_t contact_count;
-	uint8_t buffer[1 + sizeof(uint32_t) + NUS_CONTACT_COUNT_SIZE +
-		       sizeof(uint16_t)];
+	uint8_t buffer[1 + HEADER_V2_LEN];
+	uint8_t legacy[1 + HEADER_V2_POS_BOOT_COUNT];
 
-	err = battery_voltage_read_mv(&voltage_mv);
+	err = readout_header_build(buffer, discarded_out);
 	if (err) {
-		printk("Battery voltage unavailable (err %d)\n", err);
-	}
-
-	err = network_get_contact_count(&contact_count);
-	if (err) {
-		printk("Contact count unavailable (err %d)\n", err);
 		return err;
 	}
-
-	buffer[0] = DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE;
-	sys_put_be32((uint32_t)k_uptime_seconds(), &buffer[1]);
-	sys_put_be24(MIN(contact_count, NUS_CONTACT_COUNT_MAX), &buffer[5]);
-	sys_put_be16(voltage_mv, &buffer[8]);
-	err = nus_send_confirmed(conn, buffer, sizeof(buffer));
+	legacy[0] = DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE;
+	memcpy(&legacy[1], &buffer[1], HEADER_V2_POS_BOOT_COUNT);
+	err = nus_send_confirmed(conn, legacy, sizeof(legacy));
 	if (err) {
 		printk("Failed to send NUS uptime response (err %d)\n", err);
+		return err;
+	}
+	err = nus_send_confirmed(conn, buffer, sizeof(buffer));
+	if (err) {
+		printk("Failed to send NUS readout header (err %d)\n", err);
 	}
 
 	return err;
@@ -841,6 +851,16 @@ static void nus_received(struct bt_conn *conn, const uint8_t *const data, uint16
 	       len > 2 ? data[2] : 0,
 	       len > 3 ? data[3] : 0);
 
+#if defined(CONFIG_DSA_DEV_WATCHDOG_HANG_TRIGGER)
+	/* Test only (F4): block the transfer queue for good; the watchdog
+	 * must reset the beacon. E3 keeps this out of release images. */
+	if (len == 2 && memcmp(data, "hg", 2) == 0) {
+		printk("Hang trigger: blocking the transfer queue\n");
+		k_work_submit_to_queue(&transfer_work_q, &hang_work);
+		return;
+	}
+#endif
+
 	if (len == 2 && memcmp(data, "pn", 2) == 0) {
 		if (command_connection()) {
 			param_tx_queue(NULL, 0); /* the challenge, made in the work queue */
@@ -897,6 +917,7 @@ static void transfer_work_handler(struct k_work *work)
 {
 	int err;
 	struct bt_conn *conn;
+	uint32_t discarded_reported = 0U;
 
 	ARG_UNUSED(work);
 
@@ -911,7 +932,7 @@ static void transfer_work_handler(struct k_work *work)
 
 	printk("Starting sending data\n");	
 
-	err = send_uptime_contacts_voltage(conn);
+	err = send_header(conn, &discarded_reported);
 	if (err) {
 		goto transfer_failed;
 	}
@@ -948,6 +969,8 @@ static void transfer_work_handler(struct k_work *work)
 		k_work_reschedule(
 			&nus_finish_timeout_work,
 			K_MSEC(CONFIG_DSA_NUS_FINISH_DISCONNECT_TIMEOUT_MS));
+		/* Complete readout: the reported losses are delivered (S6). */
+		network_discarded_contacts_reported(discarded_reported);
 		printk("Sent finished message\n");
 	}
 
@@ -1127,6 +1150,11 @@ int nus_service_init(void)
 			   NUS_TRANSFER_PRIORITY, NULL);
 
 	return 0;
+}
+
+int nus_transfer_submit(struct k_work *work)
+{
+	return k_work_submit_to_queue(&transfer_work_q, work);
 }
 
 bool nus_is_connected(void)

@@ -128,6 +128,11 @@ TARGETS = [
     Target("c10_led", HERE / "tests/test_c10_led.c",
            beacon("led.c", "device.c", "radio_ids.c", "param_storage.c")
            + fake("fake_radio_status.c")),
+    Target("c13_watchdog", HERE / "tests/test_c13_watchdog.c",
+           beacon("beacon_watchdog.c", "storage_work_queue.c")
+           + fake("fake_nus_api.c", "fake_radio_status.c")),
+    Target("c14_readout_header", HERE / "tests/test_c14_readout_header.c",
+           beacon("boot_info.c", "readout_header.c", "param_storage.c")),
     Target("c11_battery", HERE / "tests/test_c11_battery.c",
            beacon("battery_voltage.c", "device.c", "radio_ids.c")
            + fake("fake_radio_status.c")),

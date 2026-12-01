@@ -27,6 +27,8 @@ int network_storage_drop(uint16_t bytes_to_drop);
 int network_storage_get_contact_count(uint32_t *count);
 /* True when no flash block is free, or the store cannot be read (S20). */
 bool network_storage_is_full(void);
+/* Contacts the flash store discarded since the last call (S6). */
+uint32_t network_storage_take_discarded(void);
 int network_storage_sync(void);
 
 #endif /* NETWORK_STORAGE_H */

@@ -218,3 +218,12 @@ hides addresses).
 | Requirements | as G19 |
 | Implementation | `test_g21_command_connection_duration` |
 | Expected result | Every answer `already running`; median below 5 s; median, minimum, maximum and the setups Windows aborted (tried again) printed. 2026-11-30: median 0.25 s (0.23–0.57 s), no abort: a beacon Windows has already discovered. A first connection to a beacon took 1.9 s on the bench (service discovery). |
+
+### G22 – Readout header v2 (S6, S13, Q5)
+
+| | |
+|---|---|
+| Input | `beacon_hil`; a full readout; reset of DK A; a second full readout |
+| Requirements | DK A |
+| Implementation | `test_g22_readout_header_v2` |
+| Expected result | Both readouts carry header v2 (after 0x05): `Firmware: 2.0.0`, an address `XX:XX:XX:XX:XX:XX` (the same both times), `Contacts Discarded: 0`; the boot count of the second is one more; its reset cause is pin, debugger or software. |

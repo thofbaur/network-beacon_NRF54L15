@@ -589,3 +589,53 @@ WinRT publisher.
   keeps the reference). A whole fleet in range takes minutes instead of
   one broadcast; a single beacon is faster than before (no scan window,
   eco mode does not delay it).
+
+## 2026-12-01: Watchdog And Readout Header V2 (S2, S6, S13, Q5)
+
+Context: a hung beacon stayed silent until its battery was removed (BI
+3.4.1), and a readout did not say whether the beacon had reset, how many
+contacts it had lost to a full store, which firmware it ran or which chip
+it was. The laptop station is the only reader from 2.0 on (6.6), but the
+DK Base stays as a fallback.
+
+Decision:
+
+- **Watchdog (S2).** `wdt31`, 60 s, running in sleep, paused only while a
+  debugger halts the CPU. `beacon_watchdog.c` feeds it every 15 s from the
+  system work queue, and only while the storage queue and the NUS transfer
+  queue have run the probe work item of an earlier round and advertising
+  runs (`radio_advertising_ok()`: the last start succeeded) or a
+  connection is up; advertising must be missing in two rounds in a row. A
+  hung queue or advertising that does not come back ends in a reset within
+  60–75 s (F4; DK B 2026-12-01: 64 s). A long readout or flash operation
+  may miss a round or two without a reset. Test-only `hg` command
+  (`CONFIG_DSA_DEV_WATCHDOG_HANG_TRIGGER`, refused by E3).
+- **Header v2 (S6, S13, Q5).** `DSA_NUS_FLAG_HEADER_V2` 0x0A, 24 bytes:
+  timer, contacts, voltage (as 0x05), boot count, reset cause, contacts
+  discarded since the last complete readout, firmware version (major,
+  minor, patch), identity address. The beacon sends 0x05 first and 0x0A
+  right after it: the DK Base, the UART logger and the postprocessing read
+  a readout as before (the Base writes 0x0A as a `DEFAULT` line), the
+  station decodes both. No self-report or eco-session counts (the station
+  receives every notification complete); no clock-stop field (a stopped
+  32 kHz clock cannot be measured by the beacon itself; stops show as the
+  uptime falling behind the station's arrival time). The identity address
+  instead of FICR `DEVICEID`: it is the key of the ID table, and macOS
+  hides it from the station.
+- **Boot count and reset cause.** `boot_info.c`, early in `main()`: the
+  hwinfo cause (read and cleared; most telling first: watchdog, lockup,
+  brownout, software, pin, debugger, wake, power-on) and the count in the
+  settings (one write per boot).
+- **Discarded contacts.** Counted in RAM: the flash store's discarded
+  entries (`flash_ring_store_take_discarded()`) and the RAM ring's
+  overwritten or dropped contacts. A readout reports the count; after
+  `finished` the reported part is cleared. A reset in between loses the
+  count and shows in the boot count.
+- **Version.** `Network_Beacon_nrf54/VERSION` (2.0.0-dev until the
+  release), version and git hash in the boot output.
+
+Bench check of 2026-12-01 (step 0): stopping the 32 kHz clock with
+`TASKS_LFCLKSTOP` (no debugger attached, after a power cycle) does not stop
+the nRF54L's uptime, so a failing crystal (B6) cannot be imitated in
+software; whether the watchdog counts through a real crystal stop stays
+open.

@@ -56,6 +56,12 @@ struct fake_peers {
 	/* nus (fake_nus_api.c) */
 	int nus_init_err;
 	bool nus_connected;
+	/* nus_transfer_submit(): a hung transfer queue takes the work and
+	 * never runs it */
+	bool nus_transfer_hung;
+	int nus_transfer_submits;
+	/* radio_advertising_ok() (fake_radio_status.c) */
+	bool advertising_ok;
 };
 
 extern struct fake_peers fake_peers;

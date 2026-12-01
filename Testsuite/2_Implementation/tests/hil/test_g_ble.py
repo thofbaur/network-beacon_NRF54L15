@@ -681,3 +681,24 @@ def test_g21_command_connection_duration(hil_beacon, laptop):
           f"over {G21_RUNS}; {aborts} setups aborted by Windows")
     assert median < 5.0, f"median {median:.2f} s"
     laptop.reset(dut, a)
+
+
+def test_g22_readout_header_v2(lab, hil_beacon, nearby):
+    """S6, S13, Q5: a readout carries header v2 after 0x05: firmware
+    version, boot count (one more after a reset), reset cause, no discarded
+    contacts on a fresh store, and the identity address."""
+    first = full_readout(hil_beacon)
+    assert first.finished and first.header is not None, "no header v2 in the readout"
+    h = first.header
+    assert h["Firmware"] == "2.0.0"
+    assert re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", h["Address"]), h["Address"]
+    assert h["Contacts Discarded"] == "0"
+    boots = int(h["Boot Count"])
+    assert boots >= 1
+    lab.reset_a()
+    second = full_readout(hil_beacon)
+    assert int(second.header["Boot Count"]) == boots + 1, "boot count after a reset"
+    assert second.header["Reset Cause"] in ("2 (pin)", "7 (debugger)", "4 (software)"), second.header
+    assert second.header["Address"] == h["Address"]
+    assert not second.undecodable
+

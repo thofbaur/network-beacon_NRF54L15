@@ -19,3 +19,8 @@ void radio_set_eco_override(bool active)
 	fake_peers.eco_override_calls++;
 	fake_peers.eco_override = active;
 }
+
+bool radio_advertising_ok(void)
+{
+	return fake_peers.advertising_ok;
+}

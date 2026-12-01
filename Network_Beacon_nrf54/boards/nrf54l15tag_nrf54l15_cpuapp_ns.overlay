@@ -28,3 +28,8 @@
 	 */
 	zephyr,deferred-init;
 };
+
+/* S2: hardware watchdog (beacon_watchdog.c). */
+&wdt31 {
+	status = "okay";
+};

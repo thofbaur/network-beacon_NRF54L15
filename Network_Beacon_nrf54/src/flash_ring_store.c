@@ -361,7 +361,19 @@ static void discard_oldest_block(struct flash_ring_store *store)
 	printk("Discarded %u %s entries (storage full)\n",
 	       (unsigned int)discarded_entries, store->cfg->domain_name);
 	store->loss = true;
+	store->discarded += discarded_entries;
 	set_storage_full(store, true);
+}
+
+uint32_t flash_ring_store_take_discarded(struct flash_ring_store *store)
+{
+	uint32_t discarded;
+
+	k_mutex_lock(store->lock, K_FOREVER);
+	discarded = store->discarded;
+	store->discarded = 0U;
+	k_mutex_unlock(store->lock);
+	return discarded;
 }
 
 /* One write per append: the block into its slot. */

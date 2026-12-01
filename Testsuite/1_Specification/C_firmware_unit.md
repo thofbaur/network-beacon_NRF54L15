@@ -65,6 +65,7 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c1_full_block_drop_writes_one_retired_marker` | SMALL: append 4, drop 3, drop 1; reboot | Retired; 2 writes in all (block 48 B + marker 16 B behind it in the slot); count 0 after the reboot. |
 | `c1_fifo_order_across_blocks` | SMALL: append 4 + 3 + 2 entries, drain | Entries 0–8 in order. |
 | `c1_full_store_discards_oldest_block_on_append` | SMALL: 5 blocks of 4 | 5 writes (a discard is the overwrite, nothing else); count 12; entries 8–19 remain. |
+| `c1_discarded_entries_are_counted_until_taken` | SMALL full; drop 1 entry; append twice | `flash_ring_store_take_discarded()` 0 before, 7 after (3 left in the partly read block + 4), then 0 (S6). |
 | `c1_is_full_when_every_block_holds_data` | SMALL: `is_full(NULL)`; empty; 2 blocks; a third block of 1 entry; reboot; drop 2, drop 2 | `-EINVAL`; not full, not full, full (a partial block counts), still full after reboot, full while the oldest block is partly read, not full once it is retired (S20). |
 | `c1_is_full_reports_an_unusable_store` | Flash device not ready | Error returned, `*full` false. |
 | `c1_discard_sets_storage_full_until_store_is_drained` | SMALL (storage-full bit `STORAGE_FULL_ECO_LOG`): 3 blocks of 4; 1 more block; drop 4; drain | Bit clear at capacity; set (and radio status bit 2) after the discard; still set after the partial drop; clear after the drain. |
@@ -460,3 +461,44 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c12_invalid_value_rejects_the_whole_set` | RSSI 70, motion active 2, LED 0 | `value`, detail 0xA1; no domain touched (not even RSSI); `parameter 0xa1 value invalid (version 2)`. |
 | `c12_unknown_parameter_rejects_the_whole_set` | 0x6F; 0x01 (no base); `P_NETWORK_RESET_PARAMS`; `P_RADIO_RESET_PARAMS` | `unknown parameter` each, detail the code; nothing applied. |
 | `c12_storage_failure_is_reported_and_the_set_stays_applied` | Settings save `-EIO` | `storage`, running 4; version 4 run; `version not saved` logged. |
+
+---
+
+### C13 – beacon_watchdog.c (Release 2.0: S2)
+
+| | |
+|---|---|
+| What is tested | Watchdog setup (runs in sleep, paused only while a debugger halts the CPU, configured timeout) and the feed decision: fed only while the storage queue and the NUS transfer queue answer their probe work items and advertising runs or a connection is up. |
+| Input signals | Watchdog driver errors, device ready state, probe work run or not (shim work queue; `fake_peers.nus_transfer_hung`), `radio_advertising_ok()`, `nus_is_connected()`, time (feed rounds) |
+| Implementation | `2_Implementation/firmware_unit/tests/test_c13_watchdog.c` |
+
+| Case | Input | Expected result |
+|---|---|---|
+| `c13_init_runs_in_sleep_with_the_configured_timeout` | Init | One timeout of 60 000 ms with SoC reset; option `PAUSE_HALTED_BY_DBG`, not `PAUSE_IN_SLEEP`; feed interval ≤ timeout / 4. |
+| `c13_init_fails_without_the_device_or_on_driver_errors` | Device not ready; install `-ENOMEM`; setup `-EIO` | `-ENODEV`, `-ENOMEM`, `-EIO`. |
+| `c13_fed_when_queues_answer_and_advertising_runs` | Probes run; two rounds | Fed in each round. |
+| `c13_not_fed_before_the_probes_ran` | Round before any work ran | Not fed. |
+| `c13_hung_transfer_queue_starves_the_watchdog` | Transfer queue takes the probe and never runs it; 5 rounds | Never fed; the waiting probe is not posted again. |
+| `c13_a_late_probe_answer_feeds_again` | Two rounds without work, then the probes run | Not fed twice, then fed. |
+| `c13_advertising_must_be_missing_twice` | Advertising off for 3 rounds, then on | Fed, not fed, not fed, fed. |
+| `c13_a_connection_counts_as_advertising` | Advertising flag off, connected; 4 rounds | Fed each round. |
+| `c13_rounds_run_periodically` | Advance the feed interval 4 times | One feed per interval. |
+
+---
+
+### C14 – boot_info.c and readout_header.c (Release 2.0: S6, S13, Q5)
+
+| | |
+|---|---|
+| What is tested | Reset cause mapping, boot count across boots, layout of readout header v2 (`DSA_NUS_FLAG_HEADER_V2`). |
+| Input signals | hwinfo reset cause and read error (shim), settings (fake), uptime, contact count, discarded count and voltage (stubs in the test), identity address (shim) |
+| Implementation | `2_Implementation/firmware_unit/tests/test_c14_readout_header.c` |
+
+| Case | Input | Expected result |
+|---|---|---|
+| `c14_reset_cause_mapping` | Each hwinfo bit; none; combinations | power-on (also no bit), pin, watchdog, software, lockup, brownout, debugger, wake, unknown; watchdog before pin, lockup before software. |
+| `c14_boot_count_rises_per_boot_and_cause_is_cleared` | Three inits; pin, then watchdog | Count 1, 2, 3; cause of the current boot; cause cleared after reading. |
+| `c14_unreadable_reset_cause_is_unknown` | hwinfo `-ENOTSUP` | Cause unknown; count still 1. |
+| `c14_header_layout` | Uptime 123 456 s, 70 000 contacts, 1 234 discarded, 2 950 mV, boot 2, version 2.1.3, address C4:12:34:56:78:9A | 25 bytes; flag 0x0A; every field at its `HEADER_V2_POS_*`; address most significant byte first; reported discard count returned. |
+| `c14_header_saturates_and_survives_a_missing_voltage` | 2^24 contacts, 2^25 discarded, voltage error | 0xFFFFFF, 0xFFFFFF, 0xFFFF. |
+| `c14_no_header_without_the_contact_count` | Contact count `-EIO` | `-EIO`, no header. |

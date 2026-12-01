@@ -50,6 +50,7 @@ from dsa_logger import (  # noqa: E402 - path set above
     DSA_NUS_FLAG_CONTROL,
     DSA_NUS_FLAG_DATA,
     DSA_NUS_FLAG_ECO_LOG,
+    DSA_NUS_FLAG_HEADER_V2,
     DSA_NUS_FLAG_SELF_REPORT,
     DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE,
     DSA_NUS_FLAGS,
@@ -136,6 +137,12 @@ class ReadoutResult:
     reported_contacts: Optional[int] = None  # Contact Count of TIME_CONTACTS_VOLTAGE
     uptime_s: Optional[int] = None  # Current Timer of TIME_CONTACTS_VOLTAGE
     voltage_mv: Optional[int] = None  # Voltage of TIME_CONTACTS_VOLTAGE
+    # Header v2 (S6; beacons from 2.0): None from older firmware
+    boot_count: Optional[int] = None
+    reset_cause: Optional[str] = None  # e.g. "3 (watchdog)"
+    discarded: Optional[int] = None  # contacts lost since the last complete readout
+    firmware: Optional[str] = None
+    address: Optional[str] = None
     duration_s: float = 0.0
 
     @property
@@ -155,6 +162,10 @@ class ReadoutResult:
             parts.append(f"of {self.reported_contacts} reported")
         parts.append(f"{self.self_reports} self-reports, {self.eco_sessions} eco sessions, "
                      f"{self.duration_s:.1f} s, {end}")
+        if self.firmware is not None:
+            parts.append(f"firmware {self.firmware}, boot {self.boot_count}, reset {self.reset_cause}")
+        if self.discarded:
+            parts.append(f"{self.discarded} contacts discarded (storage full)")
         if self.rejected:
             parts.append(f"{self.rejected} invalid notifications rejected")
         if self.unacked:
@@ -253,6 +264,13 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
             result.uptime_s = int(lines[0].split(": ")[1])
             result.reported_contacts = int(lines[1].split(": ")[1])
             result.voltage_mv = int(lines[2].split(": ")[1])
+        if flag == DSA_NUS_FLAG_HEADER_V2:
+            fields = dict(line.split(": ", 1) for line in lines)
+            result.boot_count = int(fields["Boot Count"])
+            result.reset_cause = fields["Reset Cause"]
+            result.discarded = int(fields["Contacts Discarded"])
+            result.firmware = fields["Firmware"]
+            result.address = fields["Address"]
         if flag in ACKABLE_FLAGS:
             result.batches += 1
             count = payload[0]
@@ -287,7 +305,8 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
 
 STATE_FILE = "Last_Beacon_State.log"
 STATE_COLUMNS = ("id", "type", "last_readout", "result", "self_reports", "eco_sessions", "voltage_mv", "battery",
-                 "status_byte", "status", "uptime_s", "last_seen", "rssi", "level", "param_version", "deactivated")
+                 "status_byte", "status", "uptime_s", "last_seen", "rssi", "level", "param_version", "deactivated",
+                 "firmware", "boot_count", "reset_cause", "discarded", "address")
 # Bits of the advertised radio status byte (shared/common_include.h RADIO_STATUS_*, device.h STORAGE_STATUS_*)
 STATUS_BITS = ((0, "scan error"), (1, "NUS error"), (2, "storage full"), (3, "parameter error"),
                (4, "storage error"), (5, "motion unavailable"), (6, "motion probe timeout"))
@@ -371,6 +390,10 @@ class BeaconStateStore:
             row["voltage_mv"] = str(result.voltage_mv)
         if result.uptime_s is not None:
             row["uptime_s"] = str(result.uptime_s)
+        if result.firmware is not None:
+            row.update(firmware=result.firmware, boot_count=str(result.boot_count),
+                       reset_cause=result.reset_cause, discarded=str(result.discarded),
+                       address=result.address)
         self.write()
 
     def record_failure(self, advert: Advert) -> None:

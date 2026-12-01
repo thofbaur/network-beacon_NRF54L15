@@ -391,10 +391,15 @@ function renderRange() {
     || `<tr><td colspan="${cols.length}" class="empty">No beacon heard in the last 30 s.</td></tr>`;
 }
 
-const STATE_NUM = new Set(["id", "self_reports", "eco_sessions", "voltage_mv", "uptime_s", "rssi", "level"]);
+const STATE_NUM = new Set(["id", "self_reports", "eco_sessions", "voltage_mv", "uptime_s", "rssi", "level",
+  "boot_count", "discarded"]);
 const STATE_LABEL = {id: "ID", type: "Type", last_readout: "Last readout", result: "Result", self_reports: "Self-reports",
   eco_sessions: "Eco sessions", voltage_mv: "Voltage mV", battery: "Battery", status_byte: "Status byte", status: "Status",
-  uptime_s: "Uptime", last_seen: "Last seen", rssi: "RSSI", level: "Level", deactivated: "Deactivated"};
+  uptime_s: "Uptime", last_seen: "Last seen", rssi: "RSSI", level: "Level", deactivated: "Deactivated",
+  firmware: "Firmware", boot_count: "Boots", reset_cause: "Last reset", discarded: "Discarded", address: "Address"};
+// Header v2 (S6): a reset other than power-on or pin, and lost contacts, are warnings.
+const PLAIN_RESETS = new Set(["power-on", "pin"]);
+function resetName(v) { const m = /\(([^)]*)\)/.exec(v || ""); return m ? m[1] : (v || ""); }
 function uptime(s) {
   if (s === "") return "";
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
@@ -407,6 +412,9 @@ function renderStates() {
         : name === "status" ? (r) => r[i] && r[i] !== "-" ? `<span class="tag warn">${esc(r[i])}</span>` : esc(r[i])
         : name === "result" ? (r) => r[i] && r[i] !== "finished" ? `<span class="tag bad">${esc(r[i])}</span>` : esc(r[i])
         : name === "uptime_s" ? (r) => esc(uptime(r[i]))
+        : name === "reset_cause" ? (r) => r[i] && !PLAIN_RESETS.has(resetName(r[i]))
+          ? `<span class="tag ${resetName(r[i]) === "watchdog" ? "bad" : "warn"}">${esc(resetName(r[i]))}</span>` : esc(resetName(r[i]))
+        : name === "discarded" ? (r) => r[i] && r[i] !== "0" ? `<span class="tag bad">${esc(r[i])}</span>` : esc(r[i])
         : name === "deactivated" ? (r) => !r[i] ? ""
           : heardAgain(r) ? `<span class="tag warn">deactivated ${esc(r[i])}, heard again</span>`
           : `<span class="tag skip">deactivated ${esc(r[i])}</span>` : null,

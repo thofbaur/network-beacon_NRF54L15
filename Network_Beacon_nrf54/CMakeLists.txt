@@ -39,6 +39,7 @@ target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../shared)
 
 target_sources(app PRIVATE
 	src/battery_voltage.c
+	src/boot_info.c
 	src/command_auth.c
 	src/device.c
 	src/eco_log.c
@@ -55,9 +56,14 @@ target_sources(app PRIVATE
 	src/radio.c
 	src/radio_ids.c
 	src/ram_log_ring.c
+	src/readout_header.c
 	src/self_report.c
 	src/self_report_storage.c
 	src/storage_work_queue.c
+)
+
+target_sources_ifdef(CONFIG_DSA_WATCHDOG app PRIVATE
+	src/beacon_watchdog.c
 )
 
 target_sources_ifdef(CONFIG_DSA_DEV_VALIDATION app PRIVATE

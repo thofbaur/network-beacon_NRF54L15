@@ -10,6 +10,42 @@
 #define DSA_NUS_FLAG_SELF_REPORT		0x06
 #define DSA_NUS_FLAG_ECO_LOG			0x07
 
+/* Readout header v2 (Release 2.0 S6, S13, Q5), sent instead of
+ * DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE at the start of a readout. Payload
+ * after the flag, big endian:
+ *   0  Current Timer (uptime, s)      4
+ *   4  Contact count                  3
+ *   7  Voltage (mV)                   2
+ *   9  Boot count                     2
+ *  11  Reset cause (RESET_CAUSE_*)    1
+ *  12  Contacts discarded             3   since the last complete readout
+ *  15  Firmware version               3   major, minor, patch
+ *  18  Identity address               6   most significant byte first
+ * The first three fields are those of 0x05.
+ */
+#define DSA_NUS_FLAG_HEADER_V2			0x0A
+#define HEADER_V2_POS_TIMER			0
+#define HEADER_V2_POS_CONTACTS			4
+#define HEADER_V2_POS_VOLTAGE			7
+#define HEADER_V2_POS_BOOT_COUNT		9
+#define HEADER_V2_POS_RESET_CAUSE		11
+#define HEADER_V2_POS_DISCARDED			12
+#define HEADER_V2_POS_VERSION			15
+#define HEADER_V2_POS_ADDRESS			18
+#define HEADER_V2_LEN				24
+
+/* Reset cause of the current boot (hwinfo bits, one value, most telling
+ * first: watchdog, lockup, brownout, software, pin, debugger, power-on). */
+#define RESET_CAUSE_UNKNOWN			0
+#define RESET_CAUSE_POWER_ON			1
+#define RESET_CAUSE_PIN				2
+#define RESET_CAUSE_WATCHDOG			3
+#define RESET_CAUSE_SOFTWARE			4
+#define RESET_CAUSE_LOCKUP			5
+#define RESET_CAUSE_BROWNOUT			6
+#define RESET_CAUSE_DEBUG			7
+#define RESET_CAUSE_WAKE			8
+
 /* Synthesized by Network_Base_nrf54 itself on connect, from the advertised
  * fault/error status byte (ADV_POS_RADIO_STATUS) rather than a beacon-sent
  * NUS notification. Framed like a regular NUS message so the raw log parser

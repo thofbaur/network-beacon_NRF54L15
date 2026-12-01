@@ -6,6 +6,7 @@
 #include <zephyr/bluetooth/gap.h>
 #include <zephyr/bluetooth/hci_types.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
 #include "common_include.h"
@@ -98,6 +99,9 @@ static uint8_t last_applied_mode = HIGH_ACTIVITY;
 static struct bt_le_scan_param scan_params;
 static struct bt_le_adv_param adv_params;
 static bool advertising_initialized;
+/* The last advertising start succeeded (S2 watchdog check). A connection
+ * stops advertising without clearing it; a failed (re)start clears it. */
+static atomic_t advertising_ok;
 /* Scan start/stop failure; advertised as RADIO_STATUS_SCAN_ERROR. */
 static bool scan_runtime_fault;
 
@@ -358,6 +362,7 @@ static uint8_t radio_apply_mode_locked(uint8_t mode)
 			printk("Advertising start failed (err %d)\n", err);
 			errors |= BLE_UPDATE_ADV_ERROR;
 		}
+		atomic_set(&advertising_ok, (err == 0 || err == -EALREADY) ? 1 : 0);
 	}
 
 	scan_params.type = BT_LE_SCAN_TYPE_PASSIVE;
@@ -497,6 +502,11 @@ static void eco_scan_handler(struct k_work *work)
 				  K_MSEC(((uint32_t)params_radio.eco_scan_window * 5U) / 8U));
 	}
 	k_mutex_unlock(&radio_operation_lock);
+}
+
+bool radio_advertising_ok(void)
+{
+	return atomic_get(&advertising_ok) != 0;
 }
 
 void radio_set_eco_override(bool active)
@@ -999,6 +1009,7 @@ static void radio_recycled(void)
 		err = (update_errors & BLE_UPDATE_ADV_ERROR) ? -EIO : 0;
 	} else {
 		err = bt_le_adv_start(&adv_params, ad, ARRAY_SIZE(ad), NULL, 0);
+		atomic_set(&advertising_ok, (err == 0 || err == -EALREADY) ? 1 : 0);
 	}
 	k_mutex_unlock(&radio_operation_lock);
 	if (err) {

@@ -24,5 +24,8 @@ void radio_apply_parameter_set(const uint8_t *triples, uint8_t count);
 int adv_update(void);
 void radio_schedule_status_update(void);
 void radio_set_eco_override(bool active);
+/* True while the last advertising start succeeded (a connection keeps it;
+ * a failed restart clears it). Checked by the S2 watchdog. */
+bool radio_advertising_ok(void);
 
 #endif /* RADIO_H */

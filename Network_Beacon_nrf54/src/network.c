@@ -50,6 +50,9 @@ static contact_entry data_array[CONFIG_DSA_NETWORK_RING_COUNT];
 static uint16_t idx_read = 0;
 static uint16_t idx_write = 0;
 static uint16_t contact_count = 0;
+/* Contacts lost (RAM full, flash store full) and not yet reported in a
+ * readout header (S6); under contact_lock. */
+static uint32_t contacts_discarded;
 enum contact_export_source {
 	CONTACT_EXPORT_NONE,
 	CONTACT_EXPORT_NVM,
@@ -528,6 +531,7 @@ void network_evaluate_contact(uint8_t id, int8_t rssi, bool is_location_tag)
 		if (contact_count == CONFIG_DSA_NETWORK_RING_COUNT &&
 		    (contact_export_source != CONTACT_EXPORT_NONE ||
 		     contact_flush_active)) {
+			contacts_discarded++;
 			k_mutex_unlock(&contact_lock);
 			printk("Contact RAM full during export; dropping newest contact\n");
 			return;
@@ -542,6 +546,7 @@ void network_evaluate_contact(uint8_t id, int8_t rssi, bool is_location_tag)
 		if (contact_count == CONFIG_DSA_NETWORK_RING_COUNT) {
 			idx_read = (idx_read + 1) %
 				   CONFIG_DSA_NETWORK_RING_COUNT;
+			contacts_discarded++; /* the oldest RAM contact */
 		} else {
 			contact_count++;
 		}
@@ -779,6 +784,24 @@ void network_set_link_active(bool active)
 int network_sync_contact_storage(void)
 {
 	return network_storage_sync();
+}
+
+uint32_t network_get_discarded_contacts(void)
+{
+	uint32_t discarded;
+
+	k_mutex_lock(&contact_lock, K_FOREVER);
+	contacts_discarded += network_storage_take_discarded();
+	discarded = contacts_discarded;
+	k_mutex_unlock(&contact_lock);
+	return discarded;
+}
+
+void network_discarded_contacts_reported(uint32_t reported)
+{
+	k_mutex_lock(&contact_lock, K_FOREVER);
+	contacts_discarded -= MIN(reported, contacts_discarded);
+	k_mutex_unlock(&contact_lock);
 }
 
 int network_get_contact_count(uint32_t *count)

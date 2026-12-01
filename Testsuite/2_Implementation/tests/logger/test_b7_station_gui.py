@@ -211,14 +211,29 @@ def test_b7_state_readout_is_written_at_once_with_all_columns(st, tmp_path):
     lines = store.path.read_text(encoding="utf-8").splitlines()
     assert lines[0].startswith("# Last_Beacon_State.log") and lines[1].startswith("# updated ")
     assert lines[2] == ("id;type;last_readout;result;self_reports;eco_sessions;voltage_mv;battery;status_byte;"
-                        "status;uptime_s;last_seen;rssi;level;param_version;deactivated")
+                        "status;uptime_s;last_seen;rssi;level;param_version;deactivated;firmware;boot_count;reset_cause;"
+                        "discarded;address")
     row = dict(zip(lines[2].split(";"), lines[3].split(";")))
     stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(clock.t))
     assert row == {"id": "48", "type": "DSA", "last_readout": stamp, "result": "finished", "self_reports": "2",
                    "eco_sessions": "1", "voltage_mv": "2800", "battery": "low", "status_byte": "0x24",
                    "status": "storage full,motion unavailable", "uptime_s": "86400", "last_seen": stamp,
-                   "rssi": "-71", "level": "3", "param_version": "4", "deactivated": ""}
+                   "rssi": "-71", "level": "3", "param_version": "4", "deactivated": "",
+                   "firmware": "", "boot_count": "", "reset_cause": "", "discarded": "", "address": ""}
     assert not list(tmp_path.glob("*.tmp")), "temporary file left behind"
+
+
+def test_b7_state_keeps_the_header_v2_fields(st, tmp_path):
+    """S6: firmware, boots, last reset, discarded contacts and address of the
+    last readout with header v2; an older beacon leaves them as they were."""
+    store = st.BeaconStateStore(tmp_path, clock=Clock())
+    result = st.ReadoutResult(48, finished=True, firmware="2.0.0", boot_count=7, reset_cause="3 (watchdog)",
+                              discarded=12, address="C4:12:34:56:78:9A")
+    store.record_readout(advert(st, 48), result)
+    store.record_readout(advert(st, 48), st.ReadoutResult(48, finished=True))
+    row = store.rows[48]
+    assert (row["firmware"], row["boot_count"], row["reset_cause"], row["discarded"], row["address"]) == (
+        "2.0.0", "7", "3 (watchdog)", "12", "C4:12:34:56:78:9A")
 
 
 def test_b7_state_advertisements_alone_are_written_at_most_every_5_min(st, tmp_path):
@@ -278,7 +293,8 @@ def test_b7_state_file_without_the_deactivated_column_loads_as_all_active(st, tm
     store.load()
     assert store.rows[7]["deactivated"] == "" and store.rows[7]["voltage_mv"] == "2900"
     store.write()
-    assert store.path.read_text(encoding="utf-8").splitlines()[2].endswith(";level;param_version;deactivated")
+    assert store.path.read_text(encoding="utf-8").splitlines()[2].endswith(
+        ";level;param_version;deactivated;firmware;boot_count;reset_cause;discarded;address")
 
 
 def test_b7_state_deactivated_mark(st, tmp_path):
@@ -293,7 +309,7 @@ def test_b7_state_deactivated_mark(st, tmp_path):
     stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(clock.t))
     assert store.set_deactivated(5, True) is True
     assert store.set_deactivated(5, True) is False, "already deactivated: the first time stays"
-    assert f";{stamp}\n" in store.path.read_text(encoding="utf-8"), "written at once"
+    assert f";{stamp};" in store.path.read_text(encoding="utf-8"), "written at once"
     clock.t += 3600
     store.record_advert(advert(st, 5))
     store.record_readout(advert(st, 5), st.ReadoutResult(5, finished=True))

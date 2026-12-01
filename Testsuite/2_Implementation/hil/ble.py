@@ -184,6 +184,8 @@ def ack_all(flag: int, count: int, index: int) -> bytes | None:
 @dataclass
 class Readout:
     tcv: tuple[int, int, int] | None = None  # (uptime, contact count, voltage)
+    # Header v2 (S6): {"Boot Count": "7", "Reset Cause": "2 (pin)", ...}; None before 2.0
+    header: dict[str, str] | None = None
     contacts: list[tuple[int, int, int]] = field(default_factory=list)  # (id2, timer, rssi)
     self_reports: list[int] = field(default_factory=list)
     eco_sessions: list[tuple[int, int]] = field(default_factory=list)
@@ -217,6 +219,8 @@ def _decode_into(result: Readout, data: bytes) -> None:
         for line in lines:
             enter, leave = (int(p.split(": ")[1]) for p in line.split(", "))
             result.eco_sessions.append((enter, leave))
+    elif flag == frames.FLAG_HEADER_V2:
+        result.header = dict(line.split(": ", 1) for line in lines)
     elif flag == frames.FLAG_CONTROL:
         result.finished = True
 

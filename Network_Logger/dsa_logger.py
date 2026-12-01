@@ -54,6 +54,7 @@ DSA_NUS_FLAGS = {
     0x06: "DSA_NUS_FLAG_SELF_REPORT",
     0x07: "DSA_NUS_FLAG_ECO_LOG",
     0x08: "DSA_NUS_FLAG_CONNECT_STATUS",
+    0x0A: "DSA_NUS_FLAG_HEADER_V2",
 }
 DSA_NUS_FLAG_TIME = 0x01
 DSA_NUS_FLAG_DATA = 0x02
@@ -67,12 +68,22 @@ DSA_NUS_FLAG_ECO_LOG = 0x07
 # a real NUS notification. Framed the same way so it decodes through the
 # same raw-message path.
 DSA_NUS_FLAG_CONNECT_STATUS = 0x08
+# Readout header v2 (Release 2.0 S6, S13, Q5; shared/common_include.h),
+# sent right after 0x05: the same timer, contact count and voltage, then
+# boot count, reset cause, contacts discarded, firmware version and the
+# identity address. Decoded into the new fields only (0x05 already gave the
+# first three lines).
+DSA_NUS_FLAG_HEADER_V2 = 0x0A
+HEADER_V2_LEN = 24
+RESET_CAUSES = {0: "unknown", 1: "power-on", 2: "pin", 3: "watchdog", 4: "software",
+                5: "lockup", 6: "brownout", 7: "debugger", 8: "wake"}
 DSA_NUS_PAYLOAD_LENGTHS = {
     DSA_NUS_FLAG_TIME: 4,
     DSA_NUS_FLAG_VOLTAGE: 2,
     DSA_NUS_FLAG_CONTROL: 8,
     DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE: 9,
     DSA_NUS_FLAG_CONNECT_STATUS: 1,
+    DSA_NUS_FLAG_HEADER_V2: HEADER_V2_LEN,
 }
 # Sent by the beacon as the last CONTROL package of a transfer, right before
 # Network_Base_nrf54 disconnects it (see radio.c DSA_FINISH_DISCONNECT_DELAY).
@@ -472,6 +483,8 @@ def parse_payload(flag_value: int, payload: bytes, raw_message: bytes) -> tuple[
             f"Contact Count: {uint24_be_decode(payload[4:7])}",
             f"Voltage: {uint16_be_decode(payload[7:9])}",
         )
+    if flag_value == DSA_NUS_FLAG_HEADER_V2:
+        return parse_header_v2_payload(payload)
     if flag_value == DSA_NUS_FLAG_ECO_LOG:
         return parse_eco_log_payload(payload)
     if flag_value == DSA_NUS_FLAG_SELF_REPORT:
@@ -506,6 +519,18 @@ def validate_payload(flag_value: int, payload: bytes) -> bool:
 
     expected_len = DSA_NUS_PAYLOAD_LENGTHS.get(flag_value)
     return expected_len is not None and len(payload) == expected_len
+
+
+def parse_header_v2_payload(payload: bytes) -> tuple[str, ...]:
+    """The fields header v2 adds to 0x05 (offsets as in common_include.h)."""
+    cause = payload[11]
+    return (
+        f"Boot Count: {uint16_be_decode(payload[9:11])}",
+        f"Reset Cause: {cause} ({RESET_CAUSES.get(cause, 'unknown')})",
+        f"Contacts Discarded: {uint24_be_decode(payload[12:15])}",
+        f"Firmware: {payload[15]}.{payload[16]}.{payload[17]}",
+        "Address: " + ":".join(f"{b:02X}" for b in payload[18:24]),
+    )
 
 
 def parse_data_payload(payload: bytes) -> tuple[str, ...]:

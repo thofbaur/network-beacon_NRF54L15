@@ -146,7 +146,42 @@ def test_f3_timer_drift_against_pc_clock(lab):
     assert abs(result.drift_ppm) < 50, f"beacon timer drifts {result.drift_ppm:+.1f} ppm against the computer clock"
 
 
+F4_TIMEOUT_S = 60  # CONFIG_DSA_WATCHDOG_TIMEOUT_MS
+F4_ROUND_S = 15  # CONFIG_DSA_WATCHDOG_FEED_INTERVAL_MS
+
+
+@pytest.mark.ble
 def test_f4_watchdog_recovers_from_hang(lab):
+    """S2: the test-only NUS command "hg" blocks the transfer queue for
+    good. The watchdog is no longer fed and resets the beacon within its
+    timeout plus one feed round; afterwards it advertises again and the
+    contacts stored in flash before the hang are still there."""
     if "CONFIG_WATCHDOG=y" not in read_text(BEACON / "prj.conf"):
-        pytest.skip(f"{PREREQ}: watchdog (open decision) and its test-only hang trigger")
-    pytest.fail("watchdog present: implement the hang trigger and recovery check (see spec F4)")
+        pytest.skip(f"{PREREQ}: watchdog and its test-only hang trigger")
+    image = firmware.beacon_hil((firmware.CONFIGS / "hil_flash.conf",),
+                                ("CONFIG_DSA_DEV_WATCHDOG_HANG_TRIGGER=y",), suffix="_wdt")
+    lab.ensure_a(image, erase=True)
+    dut = lab.dut_a
+    dut.reset()
+    dut.wait_for(rf"Watchdog started: timeout {F4_TIMEOUT_S * 1000} ms", timeout=10)
+    dut.wait_for(r"Filled network contact buffer", timeout=120)
+    synthetic = 30000  # hil_flash.conf: contacts inserted at every boot
+    dut.collect(2.0)
+    dut.clear()
+
+    ble.readout(lab.advert_a(), send_start=False, extra_writes=[b"hg"], timeout=2.0)
+    dut.wait_for(r"Hang trigger: blocking the transfer queue", timeout=10)
+    hung_at = time.monotonic()
+    dut.wait_for(r"Starting DSA Network Beacon", timeout=F4_TIMEOUT_S + 2 * F4_ROUND_S)
+    elapsed = time.monotonic() - hung_at
+    starved = [line for line in dut.lines if "Watchdog not fed" in line]
+    assert starved and all("transfer waiting" in line for line in starved), starved
+    assert elapsed <= F4_TIMEOUT_S + F4_ROUND_S + 5, f"reset only after {elapsed:.0f} s"
+    print(f"F4: watchdog reset {elapsed:.0f} s after the hang")
+
+    dut.wait_for(r"Filled network contact buffer", timeout=120)
+    advert = lab.advert_a()
+    result = ble.readout(advert, disconnect_after_batches=1)
+    assert result.tcv is not None, "no header after the watchdog reset"
+    # The flash blocks of the first boot survive; RAM contacts are lost.
+    assert result.tcv[1] > synthetic, f"only {result.tcv[1]} contacts after the reset: flash data lost"

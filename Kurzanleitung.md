@@ -33,3 +33,7 @@ Kombitest:
 - Check the fleet key fingerprint (shown on the page; an RTT build of the tag prints the same at boot).
 - Choose the type (DSA or DSL), enter the new values, press *Send*. Every tag in range gets the set over a short connection of its own (about 2 s per tag) and answers *applied* or why it rejected it; tags out of range get it when they are heard again, until *Stop sending*. The *Beacons* table shows which tag runs which version and the last answer.
 - No address needs to be added to `radio_ids.c`: the tags check the set's signature.
+
+# Beacon state after a readout (Release 2.0)
+- Tab *Beacon states* of the station shows for each tag its firmware, the number of boots, the last reset (a *watchdog* reset is marked red: the tag hung and restarted itself) and the contacts it had to discard because its storage was full (marked red if not 0).
+- The tags restart themselves about 1 minute after a hang (watchdog); contacts not yet written to flash are lost then, the rest stays.

@@ -439,6 +439,24 @@ MT_TEST(c1_full_store_discards_oldest_block_on_append)
 	MT_ASSERT_EQ(19, idx[11]);
 }
 
+MT_TEST(c1_discarded_entries_are_counted_until_taken)
+{
+	/* S6: the readout header reports how many entries were lost. */
+	struct flash_ring_store *s = boot(&small_cfg);
+	bool retired;
+
+	MT_ASSERT_EQ(0, flash_ring_store_take_discarded(s));
+	for (uint32_t b = 0; b < SMALL_BLOCKS; b++) {
+		MT_ASSERT_EQ(0, append_range(s, b * 4, 4));
+	}
+	MT_ASSERT_EQ(0, flash_ring_store_take_discarded(s));
+	MT_ASSERT_EQ(0, flash_ring_store_drop(s, 1, &retired)); /* 3 left in the oldest */
+	MT_ASSERT_EQ(0, append_range(s, 12, 4)); /* discards those 3 */
+	MT_ASSERT_EQ(0, append_range(s, 16, 4)); /* discards a whole block */
+	MT_ASSERT_EQ(7, flash_ring_store_take_discarded(s));
+	MT_ASSERT_EQ(0, flash_ring_store_take_discarded(s));
+}
+
 MT_TEST(c1_is_full_when_every_block_holds_data)
 {
 	/* S20: the RAM keeps new entries while no block is free. */
@@ -1073,6 +1091,7 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c1_full_block_drop_writes_one_retired_marker),
 	MT_CASE(c1_fifo_order_across_blocks),
 	MT_CASE(c1_full_store_discards_oldest_block_on_append),
+	MT_CASE(c1_discarded_entries_are_counted_until_taken),
 	MT_CASE(c1_is_full_when_every_block_holds_data),
 	MT_CASE(c1_is_full_reports_an_unusable_store),
 	MT_CASE(c1_discard_sets_storage_full_until_store_is_drained),

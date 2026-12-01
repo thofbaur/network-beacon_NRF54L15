@@ -25,6 +25,7 @@ FORBIDDEN_Y = [
     "CONFIG_DSA_DEV_VALIDATION",
     "CONFIG_DSA_DEV_ECO_LED_INDICATOR",
     "CONFIG_DSA_DEV_UPTIME_LOG",
+    "CONFIG_DSA_DEV_WATCHDOG_HANG_TRIGGER",
     "CONFIG_PRINTK",
     "CONFIG_LOG",
     "CONFIG_CONSOLE",
@@ -108,6 +109,7 @@ def test_e3_release_build_config(pytestconfig):
     enabled = [s for s in FORBIDDEN_Y if values.get(s) == "y"]
     assert not enabled, f"release build enables {enabled}"
     assert values.get("CONFIG_DSA_DEV_FORCE_ID") in (None, "n")
+    assert values.get("CONFIG_DSA_WATCHDOG") == "y", "release build without the S2 watchdog"
     assert values.get("CONFIG_BT_DEVICE_NAME") == '"DSA"'
     key = values.get("CONFIG_DSA_FLEET_KEY", '""').strip('"')
     assert re.fullmatch(r"[0-9A-Fa-f]{32}", key), "release build without a fleet key"

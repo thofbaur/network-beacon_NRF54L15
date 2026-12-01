@@ -31,6 +31,14 @@ fixes B8).
   version of the parameter set it runs), and whether the operator marked
   it deactivated (time of the mark). It is read at start and rewritten
   after every readout (Release 2.0, Q15).
+- **Readout header v2 (Release 2.0, S6):** beacons from 2.0 send, right
+  after `Current Timer` / `Contact Count` / `Voltage`, the lines
+  `Boot Count`, `Reset Cause` (e.g. `3 (watchdog)`), `Contacts Discarded`
+  (lost to a full store since the last complete readout), `Firmware` and
+  `Address` (the chip's Bluetooth identity address). The last values go
+  into `Last_Beacon_State.log` (`firmware`, `boot_count`, `reset_cause`,
+  `discarded`, `address`); the GUI marks a reset other than power-on or pin
+  and any discarded contacts. Beacons of 1.x leave them empty.
 
 ## Setup
 

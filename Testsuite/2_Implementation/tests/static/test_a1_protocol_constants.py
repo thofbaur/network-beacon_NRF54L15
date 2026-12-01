@@ -23,6 +23,7 @@ FLAG_NAMES = [
     "DSA_NUS_FLAG_SELF_REPORT",
     "DSA_NUS_FLAG_ECO_LOG",
     "DSA_NUS_FLAG_CONNECT_STATUS",
+    "DSA_NUS_FLAG_HEADER_V2",
 ]
 
 
@@ -73,6 +74,31 @@ def test_a1_ack_magic_cannot_collide(header):
 def test_a1_fixed_payload_lengths_match_base(header, base_parser, flag, base_define):
     logger = dsa_logger()
     assert logger.DSA_NUS_PAYLOAD_LENGTHS[header[flag]] == base_parser[base_define]
+
+
+def test_a1_header_v2_layout_matches_logger(header):
+    """S6: offsets in common_include.h, decoded the same way by dsa_logger."""
+    import frames
+
+    logger = dsa_logger()
+    assert header["HEADER_V2_LEN"] == logger.HEADER_V2_LEN == 24
+    assert logger.DSA_NUS_PAYLOAD_LENGTHS[header["DSA_NUS_FLAG_HEADER_V2"]] == header["HEADER_V2_LEN"]
+    positions = [header[n] for n in ("HEADER_V2_POS_TIMER", "HEADER_V2_POS_CONTACTS", "HEADER_V2_POS_VOLTAGE",
+                                     "HEADER_V2_POS_BOOT_COUNT", "HEADER_V2_POS_RESET_CAUSE",
+                                     "HEADER_V2_POS_DISCARDED", "HEADER_V2_POS_VERSION", "HEADER_V2_POS_ADDRESS")]
+    assert positions == [0, 4, 7, 9, 11, 12, 15, 18]
+    # the first three fields are those of 0x05
+    v2 = frames.header_v2(1234, 56, 3000)
+    assert v2[1:10] == frames.time_contacts_voltage(1234, 56, 3000)[1:]
+
+
+def test_a1_reset_causes_match_logger(header):
+    logger = dsa_logger()
+    causes = {v: k for k, v in header.items() if k.startswith("RESET_CAUSE_")}
+    assert set(causes) == set(logger.RESET_CAUSES)
+    for value, name in logger.RESET_CAUSES.items():
+        assert causes[value].removeprefix("RESET_CAUSE_").lower().replace("_", "-") in (
+            name, {"debugger": "debug"}.get(name)), (value, name)
 
 
 def test_a1_connect_status_payload_is_one_byte(header):

@@ -139,6 +139,9 @@ struct flash_ring_store {
 	bool initialized;
 	/* A loss is unread: new blocks carry FLASH_RING_STORE_FLAG_LOSS. */
 	bool loss;
+	/* Entries discarded since the last flash_ring_store_take_discarded()
+	 * (S6; RAM only, a reset in between shows in the boot count). */
+	uint32_t discarded;
 	/* block_cache holds the verified block cached_seq. */
 	bool cache_valid;
 	uint32_t cached_seq;
@@ -147,6 +150,8 @@ struct flash_ring_store {
 };
 
 int flash_ring_store_init(struct flash_ring_store *store);
+/* Entries discarded (store full) since the last call; resets the count. */
+uint32_t flash_ring_store_take_discarded(struct flash_ring_store *store);
 int flash_ring_store_append(struct flash_ring_store *store,
 			    const uint8_t *entries, uint16_t entry_count);
 int flash_ring_store_peek(struct flash_ring_store *store, uint8_t *buffer,
