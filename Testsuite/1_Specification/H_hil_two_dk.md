@@ -77,7 +77,7 @@ n; 2026-11-24) starts scanning at boot with `CONFIG_DSA_READOUT_LEVEL`;
 | Case | Input | Expected result |
 |---|---|---|
 | `test_h5_production_chain_through_base` | DK B = Base targeting DK A; DK B UART captured and decoded with `dsa_logger`; reset of DK A; the readouts until all 500 synthetic contacts arrived (the Base may read DK A while it still fills, ≤ 180 s; as in H12) | Contacts 1–500 exactly once across those readouts; at most 10 records that are not synthetic (tags in range); `Transfer complete` after the last one; a `Contact Count` line; 10 self-report lines. |
-| `test_h5_production_chain_with_id_48` | DK A image with `CONFIG_DSA_DEV_FORCE_ID=48` (**prerequisite**); Base targeting 48 | Every message has beacon ID `48`; 500 contacts. |
+| `test_h5_production_chain_with_id_48` | DK A image with `CONFIG_DSA_DEV_FORCE_ID=48` (Q12); Base targeting 48; DK B UART captured, then reset of DK A (as above: the Base may read DK A as soon as it runs) | Every message the Base writes has beacon ID `48` (regression 2e1f52d: never `0`); contacts 1–500 exactly once across the readouts; `Transfer complete` after the last one. |
 
 ### H6 – Base recovers from a beacon reset mid-transfer
 

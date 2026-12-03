@@ -639,3 +639,24 @@ Bench check of 2026-12-01 (step 0): stopping the 32 kHz clock with
 the nRF54L's uptime, so a failing crystal (B6) cannot be imitated in
 software; whether the watchdog counts through a real crystal stop stays
 open.
+
+## 2026-12-03: Forced Device ID For Tests (Q12)
+
+Context: the end-to-end regression of 2e1f52d (ID 48 is the ASCII digit
+`'0'` and was logged as `0`) needs a beacon that advertises ID 48. The ID
+comes from the identity address in `radio_ids.c`, so only the tag with
+ID 48 could run it.
+
+Decision:
+
+- `CONFIG_DSA_DEV_FORCE_ID` (int, 0–254, 0 = off; 255 stays "unknown")
+  replaces the looked-up ID in `get_device_id()`; boot line `Forced device
+  ID <n>`. Only the advertisement carries the ID: the contact filter checks
+  other beacons' addresses, header v2 carries the address.
+- It depends on `DSA_DEV_VALIDATION` (the test images turn it on through
+  their synthetic data). A plain `int` would put `CONFIG_DSA_DEV_FORCE_ID=0`
+  into every release `.config`; with the dependency a release build has no
+  such symbol, and E3 refuses it in the release conf files and the release
+  `.config`.
+- Tests: E3 (the test image gets the value), G23 (the laptop station reads
+  ID 48), H5 (the DK Base reads ID 48).

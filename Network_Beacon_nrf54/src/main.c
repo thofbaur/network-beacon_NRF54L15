@@ -34,6 +34,10 @@ int main(void)
 	printk("Starting DSA Network Beacon\n");
 	/* Q5: version (VERSION file) and git state of the build */
 	printk("version %s %s\n", APP_VERSION_STRING, STRINGIFY(APP_BUILD_VERSION));
+#if defined(CONFIG_DSA_DEV_FORCE_ID) && (CONFIG_DSA_DEV_FORCE_ID != 0)
+	/* Q12: a test image advertises a fixed ID */
+	printk("Forced device ID %d\n", CONFIG_DSA_DEV_FORCE_ID);
+#endif
 	/* S6: reset cause and boot count, before anything can reset again */
 	(void)boot_info_init();
 	led_init();

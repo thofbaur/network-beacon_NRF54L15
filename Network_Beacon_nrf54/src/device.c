@@ -27,6 +27,10 @@ uint8_t lookup_device_id(const bt_addr_le_t *addr)
 
 uint8_t get_device_id()
 {
+#if defined(CONFIG_DSA_DEV_FORCE_ID) && (CONFIG_DSA_DEV_FORCE_ID != 0)
+    /* Test only (Q12): the ID does not depend on the board's address. */
+    return CONFIG_DSA_DEV_FORCE_ID;
+#else
     static uint8_t device_id = 0xff;
 
     bt_addr_le_t addrs[CONFIG_BT_ID_MAX];
@@ -41,6 +45,7 @@ uint8_t get_device_id()
 		printk("No Bluetooth identity address available, using unknown device id\n");
 	}
 	return device_id;
+#endif
 }
 
 uint8_t device_get_radio_status(void)

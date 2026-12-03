@@ -227,3 +227,12 @@ hides addresses).
 | Requirements | DK A |
 | Implementation | `test_g22_readout_header_v2` |
 | Expected result | Both readouts carry header v2 (after 0x05): `Firmware: 2.0.0`, an address `XX:XX:XX:XX:XX:XX` (the same both times), `Contacts Discarded: 0`; the boot count of the second is one more; its reset cause is pin, debugger or software. |
+
+### G23 – Station reads a beacon with ID 48 (Q12)
+
+| | |
+|---|---|
+| Input | `beacon_hil` with `CONFIG_DSA_DEV_FORCE_ID=48` (`beacon_hil_id48`), flashed with `--erase`; reset; scan for ID 48; `dsa_station.run_station` (level 1, target 48, one readout) |
+| Requirements | DK A, Bluetooth adapter |
+| Implementation | `test_g23_station_reads_forced_id_48` |
+| Expected result | Boot line `Forced device ID 48`; the advertisement carries ID 48; the readout finishes; every log line in the station format with `ID: 48` (regression 2e1f52d: ID 48 is the ASCII digit `'0'`), all 500 synthetic contacts, last line `Transfer complete. Disconnecting`. |

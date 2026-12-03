@@ -167,15 +167,22 @@ def test_h5_production_chain_through_base(base_chain):
 
 def test_h5_production_chain_with_id_48(lab, require_force_id, require_base_autostart):
     """End-to-end regression for 2e1f52d: a beacon with ID 48 must arrive
-    in the log as ID 48, not as '0'."""
+    in the log as ID 48, not as '0'. Same order as the other H5 case: the
+    Base (autostart) may read DK A as soon as it runs, so DK A is reset only
+    once the Base UART is captured; the contacts may come in more than one
+    readout."""
     image = firmware.beacon_hil(defines=("CONFIG_DSA_DEV_FORCE_ID=48",), suffix="_id48")
-    lab.ensure_a(image)
-    lab.reset_a()
+    lab.ensure_a(image, erase=lab.current.get(lab.boards.dk_a.jlink_serial) != image.name)
     lab.ensure_b(firmware.base_hil(48))
     with lab.dk_b_uart(BaseLink) as base:
-        transfer = base.wait_finished(48, timeout=180)
-    assert all(m.beacon_id == "48" for m in transfer)
-    assert len(contacts_from_base(transfer)) == synthetic.HIL_CONTACTS
+        readouts, finished = base_readouts_after_reset(lab, base, 48)
+        ids = {m.beacon_id for m in base.messages if m.beacon_id}
+    assert ids == {"48"}, f"the Base (target 48) wrote messages with IDs {sorted(ids)}"
+    transfer = [m for readout in readouts for m in readout]
+    problems = synthetic.check_complete([c for c in contacts_from_base(transfer) if synthetic.contact_is_synthetic(c)],
+                                        synthetic.HIL_CONTACTS)
+    assert not problems, "; ".join(problems)
+    assert finished, "no 'Transfer complete' after the readout that completed the contacts"
 
 
 def test_h6_base_recovers_from_beacon_reset_mid_transfer(hil_beacon, require_base_autostart):

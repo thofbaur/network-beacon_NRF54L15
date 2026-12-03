@@ -88,6 +88,18 @@ def test_e3_no_forced_device_id_in_release_conf():
     assert "CONFIG_DSA_DEV_FORCE_ID" not in conf_values()
 
 
+
+def test_e3_forced_id_reaches_the_test_build(pytestconfig):
+    """Q12: DSA_DEV_FORCE_ID depends on the development options. A test image
+    (synthetic data on) must still get the value, or H5 / G23 would test the
+    looked-up ID without noticing."""
+    if not pytestconfig.getoption("--run-builds"):
+        pytest.skip("pass --run-builds to build the forced-ID test image")
+    image = firmware.beacon_hil(defines=("CONFIG_DSA_DEV_FORCE_ID=48",), suffix="_id48")
+    firmware.build(image)
+    values = firmware.dot_config(image.build_dir, "Network_Beacon_nrf54")
+    assert values.get("CONFIG_DSA_DEV_FORCE_ID") == "48"
+
 def test_e3_base_release_conf_files_do_not_autostart():
     """CONFIG_DSA_BASE_AUTOSTART is for the hardware tests (H5, H6, H9, H12)
     only: a production Base starts connecting on a button press."""

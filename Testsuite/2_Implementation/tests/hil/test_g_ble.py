@@ -702,3 +702,39 @@ def test_g22_readout_header_v2(lab, hil_beacon, nearby):
     assert second.header["Address"] == h["Address"]
     assert not second.undecodable
 
+
+
+@pytest.mark.ble
+def test_g23_station_reads_forced_id_48(lab, nearby, require_force_id, tmp_path):
+    """Q12, regression for 2e1f52d: ID 48 is the ASCII digit '0'. DK A with
+    the forced ID 48 advertises 48 and arrives in the station's log as
+    `ID: 48`, never as `ID: 0`. The station takes the ID from the
+    advertisement; the next test with hil_beacon reflashes DK A (erase)."""
+    import asyncio
+
+    from repo import dsa_station
+
+    image = firmware.beacon_hil(defines=("CONFIG_DSA_DEV_FORCE_ID=48",), suffix="_id48")
+    lab.ensure_a(image, erase=True)
+    lab.reset_a(wait_for=r"Forced device ID 48")
+    lab.dut_a.wait_for(r"Filled network contact buffer", 30)
+    time.sleep(1.0)
+    advert = ble.find_beacon(48)
+    assert advert.name == "DSA"
+    station = dsa_station()
+    log = station.LogOutput(tmp_path)
+    log.open()
+    try:
+        results = asyncio.run(station.run_station(log, level=1, target=48, readouts=1, scan_timeout=60))
+    finally:
+        log.close()
+    assert len(results) == 1 and results[0].finished, f"readout did not finish: {results}"
+    lines = log.path.read_text(encoding="utf-8").splitlines()
+    parsed = [STATION_LINE.match(line) for line in lines]
+    assert all(parsed), f"lines not in the log format: {[l for l, m in zip(lines, parsed) if not m][:3]}"
+    assert {m.group(1) for m in parsed} == {"48"}
+    text = [m.group(2) for m in parsed]
+    contacts = [tuple(int(x) for x in c.groups()) for c in map(STATION_CONTACT.match, text) if c]
+    problems = synthetic.check_complete(nearby.own(contacts), N)
+    assert not problems, "; ".join(problems)
+    assert text[-1] == "Transfer complete. Disconnecting"

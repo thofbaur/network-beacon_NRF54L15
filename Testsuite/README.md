@@ -110,7 +110,6 @@ running as soon as the addition exists.
 
 | Addition | Enables |
 |---|---|
-| `CONFIG_DSA_DEV_FORCE_ID` (test-only Kconfig) | H5 with ID 48 |
 | `CONFIG_DSA_BASE_AUTOSTART` in Network_Base_nrf54 (connect at boot, without a button press) | H5, H6, H9 |
 | `Network_Beacon_nrf54/VERSION` + version/git hash at boot | E3 version case, F2 version case |
 | NUS packet builders split out of `nus.c` (`nus_packets.h`) | D2 |

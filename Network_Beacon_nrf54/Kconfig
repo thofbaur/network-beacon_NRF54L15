@@ -75,6 +75,18 @@ config DSA_DEV_WATCHDOG_HANG_TRIGGER
 	  work queue for good, so the watchdog must reset the beacon. Keep
 	  this disabled for production firmware (E3 checks it).
 
+config DSA_DEV_FORCE_ID
+	int "Forced device ID (test only, 0 = off)"
+	depends on DSA_DEV_VALIDATION
+	range 0 254
+	default 0
+	help
+	  Test only (Testsuite H5, B8, Release 2.0 Q12): when not 0, the
+	  beacon advertises this ID instead of the one looked up from its
+	  Bluetooth identity address in radio_ids.c. 255 stays "unknown".
+	  Depends on the development options, so a release build has no
+	  such symbol at all (E3 checks it).
+
 endmenu
 
 menu "DSA watchdog"
