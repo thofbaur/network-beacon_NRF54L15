@@ -73,6 +73,13 @@ class Settings:
     ids: tuple[int, ...] = ()
     parallel: int = ds.DEFAULT_PARALLEL
 
+    def text(self) -> str:
+        """The settings as in the station's log lines (Q6)."""
+        which = {"all": "all", "oldest": "oldest first"}.get(self.mode) or (
+            "IDs " + (",".join(map(str, self.ids)) or "none"))
+        return (f"level {self.level}, types {','.join(self.names) or 'none'}, beacons {which}, "
+                f"parallel {self.parallel}")
+
     def changed(self, data: dict[str, Any]) -> "Settings":
         """A copy with the fields in `data`; ValueError for a bad value."""
         values = asdict(self)
@@ -158,14 +165,24 @@ class StationController:
         # Parameter sets (Q10, page Control); shares the scan and the beacon
         # states. Set by main(); None in tests of the readout alone.
         self.command: Optional[dc.CommandController] = None
+        # Laptop clock check (S14); set by main() / run_gui(), None in tests.
+        self.clock_check: Optional[ds.ClockCheck] = None
+
+    def log(self, text: str) -> None:
+        """A `Station: ...` line in the log (Q6)."""
+        ds.log_station(self.output, text)
 
     # ---- control --------------------------------------------------------
     def start(self) -> None:
         if self.mode == "stopped":
             self.started_at = self.clock()
+        if self.mode != "running":
+            self.log(f"start, {self.settings.text()}")
         self.mode = "running"
 
     def stop(self, now: bool = False) -> None:
+        if self.mode == "running" or (now and self.mode == "stopping"):
+            self.log(f"stop ({'now' if now else 'after the current readouts'})")
         if self.mode == "running":
             self.mode = "stopping"
         if now:
@@ -176,7 +193,10 @@ class StationController:
             self.mode = "stopped"
 
     def update(self, data: dict[str, Any]) -> Settings:
-        self.settings = self.settings.changed(data)
+        new = self.settings.changed(data)
+        if new != self.settings:
+            self.log(f"settings, {new.text()}")
+        self.settings = new
         return self.settings
 
     async def close(self) -> None:
@@ -394,6 +414,9 @@ class StationController:
             "state_file": str(self.state.path),
             "state_error": self.state.error,
             "scanner_error": self.scanner_error,
+            "clock": None if self.clock_check is None else {
+                "laptop_ahead_s": self.clock_check.laptop_ahead_s, "server": self.clock_check.server,
+                "warning": self.clock_check.warning},
             "collecting": self.mode == "running" and self.started_at is not None
             and now - self.started_at < self.collect_s,
             "active": active,
@@ -441,6 +464,7 @@ class StationController:
         if type(beacon_id) is not int or type(on) is not bool or set(data) != {"id", "deactivated"}:
             raise ValueError('body must be {"id": <int>, "deactivated": <bool>}')
         if self.state.set_deactivated(beacon_id, on):
+            self.log(f"ID {beacon_id} {'deactivated' if on else 'activated'}")
             self._note(f"ID {beacon_id}: {'deactivated' if on else 'activated'} on the Beacon states page")
 
     def beacons(self) -> dict[str, Any]:
@@ -583,10 +607,14 @@ async def run_gui(controller: StationController, port: int, open_browser: bool =
     print(f"Station GUI on {url} (Ctrl+C ends the station)")
     if open_browser:
         webbrowser.open(url)
+    checking = asyncio.create_task(controller.clock_check.run()) if controller.clock_check else None
     try:
         async with server:
             await controller.run()
     finally:
+        if checking is not None:
+            checking.cancel()
+            await asyncio.gather(checking, return_exceptions=True)
         await controller.close()
 
 
@@ -599,6 +627,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--parallel", type=int, default=ds.DEFAULT_PARALLEL,
                         choices=range(1, ds.MAX_PARALLEL + 1), metavar=f"1-{ds.MAX_PARALLEL}")
     parser.add_argument("--no-browser", action="store_true", help="Do not open the page in the browser")
+    parser.add_argument("--ntp-server", default=ds.NTP_SERVER,
+                        help=f"Time server for the hourly clock check (S14). Default: {ds.NTP_SERVER}")
     parser.add_argument("--key-file", type=Path, default=dc.default_key_file(),
                         help="Fleet key for parameter sets, 32 hex digits (page Control). "
                              f"Default: {dc.default_key_file()}")
@@ -627,6 +657,8 @@ def main(argv: list[str]) -> int:
     state.load()
     print(f"Logging to {output.path}, beacon states in {state.path} ({len(state.rows)} known)")
     controller = StationController(output, state, Settings(level=args.level, parallel=args.parallel))
+    controller.log(f"open, version {ds.station_version()}, {controller.settings.text()} (stopped)")
+    controller.clock_check = ds.ClockCheck(output, args.ntp_server)
     controller.command = make_command(args.output_dir, args.key_file, controller.beacon_views)
     key = controller.command.snapshot()["key"]
     print(f"Parameter sets: {controller.command.log.path}, fleet key "
@@ -639,6 +671,10 @@ def main(argv: list[str]) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     finally:
+        try:
+            controller.log("end")
+        except (OSError, RuntimeError):
+            pass
         output.close()
         state.flush()
         if state.error:

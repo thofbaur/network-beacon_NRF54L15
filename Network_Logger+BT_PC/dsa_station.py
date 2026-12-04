@@ -35,6 +35,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import socket
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -79,6 +81,13 @@ CONNECT_TIMEOUT_S = 10.0
 RETRY_DELAY_S = 1.0
 POLL_S = 0.2
 TRANSFER_COMPLETE = "Transfer complete. Disconnecting"  # dsa_logger, CONTROL finished
+STATION_ID = "Station"  # the ID field of the station's own log lines (Q6, S14)
+NTP_SERVER = "pool.ntp.org"
+NTP_PORT = 123
+NTP_TIMEOUT_S = 5.0
+NTP_EPOCH_OFFSET_S = 2208988800  # 1900-01-01 to 1970-01-01
+CLOCK_CHECK_INTERVAL_S = 3600.0
+CLOCK_WARN_S = 1.0
 
 
 @dataclass(frozen=True)
@@ -119,6 +128,105 @@ def parse_advert(name: Optional[str], manufacturer_data: dict[int, bytes], rssi:
 
 def should_read(advert: Advert, level: int, target: Optional[int] = None) -> bool:
     return advert.level >= level and (target is None or advert.beacon_id == target)
+
+
+def log_station(output: LogOutput, text: str) -> None:
+    """A line of the station itself (Q6, S14) in the log, in the line format
+    of the beacons with `Station` as the ID:
+    `<time>,ID: Station,Station: <text>`."""
+    output.write_message(ParsedMessage(STATION_ID, 0, "STATION", b"", (f"Station: {text}",), time.time()))
+    output.sync()
+
+
+def station_version() -> str:
+    """Git commit of the station code (short hash, `-dirty` with local
+    changes); `unknown` outside a git checkout."""
+    folder = Path(__file__).resolve().parent
+    try:
+        out = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=7", "--exclude", "*"],
+                             cwd=folder, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else "unknown"
+
+
+def ntp_query(server: str = NTP_SERVER, port: int = NTP_PORT, timeout: float = NTP_TIMEOUT_S,
+              clock: Callable[[], float] = time.time) -> tuple[float, float]:
+    """One SNTP request (RFC 4330, client mode). Returns (offset, round
+    trip) in seconds; offset = server time - laptop time. OSError when no
+    valid answer arrives, ValueError for an answer that is not usable."""
+    def to_ntp(t: float) -> bytes:
+        t += NTP_EPOCH_OFFSET_S
+        return int(t).to_bytes(4, "big") + int((t % 1) * 2**32).to_bytes(4, "big")
+
+    def from_ntp(b: bytes) -> float:
+        return int.from_bytes(b[:4], "big") + int.from_bytes(b[4:8], "big") / 2**32 - NTP_EPOCH_OFFSET_S
+
+    family, kind, proto, _name, address = socket.getaddrinfo(server, port, type=socket.SOCK_DGRAM)[0]
+    request = bytearray(48)
+    request[0] = 0x23  # leap 0, version 4, mode 3 (client)
+    with socket.socket(family, kind, proto) as sock:
+        sock.settimeout(timeout)
+        t0 = clock()
+        request[40:48] = to_ntp(t0)
+        sock.sendto(bytes(request), address)
+        answer, _ = sock.recvfrom(512)
+        t3 = clock()
+    if len(answer) < 48 or answer[0] & 0x07 != 4 or answer[1] == 0 or answer[24:32] != bytes(request[40:48]):
+        raise ValueError("not a valid answer")
+    t1, t2 = from_ntp(answer[32:40]), from_ntp(answer[40:48])
+    return ((t1 - t0) + (t2 - t3)) / 2, (t3 - t0) - (t2 - t1)
+
+
+class ClockCheck:
+    """S14: the laptop clock against an NTP server at start and every hour,
+    as a log line. Every time stamp in the log (S5) and every (uptime, time)
+    pair of a readout rests on this clock. A failed check is logged too, so
+    an unchecked period is visible."""
+
+    def __init__(self, output: LogOutput, server: str = NTP_SERVER, interval_s: float = CLOCK_CHECK_INTERVAL_S,
+                 query: Callable[[str], tuple[float, float]] = ntp_query,
+                 report: Callable[[str], None] = print, wall: Callable[[], float] = time.time) -> None:
+        self.output = output
+        self.server = server
+        self.interval_s = interval_s
+        self.query = query
+        self.report = report
+        self.wall = wall
+        self.laptop_ahead_s: Optional[float] = None  # laptop - server; None: last check failed or none yet
+        self.error: Optional[str] = None
+        self.checked_at: Optional[float] = None  # wall time of the last check
+
+    @property
+    def warning(self) -> Optional[str]:
+        if self.error is not None:
+            return f"laptop clock not checked ({self.error})"
+        if self.laptop_ahead_s is not None and abs(self.laptop_ahead_s) > CLOCK_WARN_S:
+            return f"laptop clock {self.laptop_ahead_s:+.3f} s against {self.server}"
+        return None
+
+    async def check(self) -> None:
+        """One check; the query runs in a thread, the log line is written
+        here (on the event loop, like every other line)."""
+        try:
+            offset, round_trip = await asyncio.to_thread(self.query, self.server)
+        except (OSError, ValueError) as exc:
+            reason = "no answer" if isinstance(exc, (socket.timeout, TimeoutError)) else f"{exc!s:.80}"
+            self.laptop_ahead_s, self.error = None, f"{reason} from {self.server}"
+            log_station(self.output, f"clock not checked ({self.error})")
+        else:
+            self.laptop_ahead_s, self.error = -offset, None
+            log_station(self.output, f"clock {self.laptop_ahead_s:+.3f} s against {self.server} "
+                                     f"(round trip {round_trip:.3f} s)")
+        self.checked_at = self.wall()
+        if self.warning:
+            self.report(f"Warning: {self.warning}")
+
+    async def run(self) -> None:
+        """Check now and then every interval, until cancelled."""
+        while True:
+            await self.check()
+            await asyncio.sleep(self.interval_s)
 
 
 def ack(flag: int, count: int) -> bytes:
@@ -584,6 +692,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="Stop after this many finished readouts. Default: run until Ctrl+C")
     parser.add_argument("--output-dir", type=Path, default=Path.cwd(),
                         help="Folder for the log file. Default: current folder")
+    parser.add_argument("--ntp-server", default=NTP_SERVER,
+                        help=f"Time server for the hourly clock check (S14). Default: {NTP_SERVER}")
     return parser.parse_args(argv)
 
 
@@ -594,17 +704,40 @@ def main(argv: list[str]) -> int:
     state = BeaconStateStore(args.output_dir)
     state.load()
     print(f"Logging to {output.path}, beacon states in {state.path} ({len(state.rows)} known)")
+    names = args.name or DEFAULT_NAMES
+    log_station(output, f"start, version {station_version()}, level {args.level}, "
+                        f"target {'any' if args.target is None else args.target}, types {','.join(names)}, "
+                        f"parallel {args.parallel}, readouts {'unlimited' if args.readouts is None else args.readouts}")
+    clock = ClockCheck(output, args.ntp_server)
+    reason = "error"
+
+    async def session() -> list[ReadoutResult]:
+        checking = asyncio.create_task(clock.run())
+        try:
+            return await run_station(output, args.level, args.target, names, args.readouts,
+                                     parallel=args.parallel, state=state)
+        finally:
+            checking.cancel()
+            await asyncio.gather(checking, return_exceptions=True)
+
     try:
-        asyncio.run(run_station(output, args.level, args.target, args.name or DEFAULT_NAMES, args.readouts,
-                                parallel=args.parallel, state=state))
+        results = asyncio.run(session())
+        reason = ("readout limit reached" if args.readouts is not None
+                  and sum(r.finished for r in results) >= args.readouts else "no beacon to read out")
     except KeyboardInterrupt:
         # Every acknowledged batch is already on the disk; the rest stays on
         # the beacon and comes with its next readout.
+        reason = "Ctrl+C"
         print("\nStopped.")
     except Exception as exc:  # noqa: BLE001 - e.g. no Bluetooth adapter
+        reason = f"error: {exc!s:.120}"
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     finally:
+        try:
+            log_station(output, f"stop ({reason})")
+        except (OSError, RuntimeError):
+            pass
         output.close()
         state.flush()
         if state.error:

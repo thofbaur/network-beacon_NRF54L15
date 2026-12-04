@@ -40,6 +40,29 @@ fixes B8).
   into `Last_Beacon_State.log` (`firmware`, `boot_count`, `reset_cause`,
   `discarded`, `address`; the set version into `param_version`); the GUI marks a reset other than power-on or pin
   and any discarded contacts. Beacons of 1.x leave them empty.
+- A finished readout ends with `Transfer complete. Disconnecting. Received
+  contacts: N, self-reports: N, eco sessions: N`, the counts of that
+  readout (Release 2.0, Q1).
+- **Station lines (Release 2.0, Q6, S14)** in the same log, with `Station`
+  as the ID: `<time>,ID: Station,Station: <text>`. Readers of the log must
+  skip or use them.
+  - `start, version <git commit>, level 3, target any, types DSA,DSL,
+    parallel 3, readouts unlimited` (command line); the GUI writes `open,
+    …` when the program starts, `start, <settings>` at Start, `settings,
+    <settings>` at every change and `end` when the program ends.
+    Settings: `level 3, types DSA,DSL, beacons all | IDs 3,7 | oldest
+    first, parallel 3`.
+  - `stop (<reason>)`: `readout limit reached`, `no beacon to read out`,
+    `Ctrl+C`, `error: …` (command line); `after the current readouts`,
+    `now` (GUI).
+  - `ID 44 deactivated` / `ID 44 activated` (GUI, beacon states page).
+  - `clock -0.019 s against pool.ntp.org (round trip 0.027 s)`: the laptop
+    clock minus the time server's, at start and every hour (S14); every
+    time stamp in the log rests on this clock. `clock not checked (no
+    answer from pool.ntp.org)` when there is no answer, so an unchecked
+    period is visible. Above 1 s, or without an answer, the console and
+    the GUI warn. `--ntp-server` chooses another server; the request is
+    one UDP packet to port 123.
 
 ## Setup
 
@@ -122,6 +145,7 @@ python dsa_station.py --level 1       # level 1 or higher (as Base button 3)
 python dsa_station.py --target 48     # only beacon 48
 python dsa_station.py --parallel 1    # one beacon at a time (as the Base)
 python dsa_station.py --output-dir D:\logs
+python dsa_station.py --ntp-server ptbtime1.ptb.de   # another time server for the clock check
 ```
 
 Stop with Ctrl+C at any time; every acknowledged batch is already on the

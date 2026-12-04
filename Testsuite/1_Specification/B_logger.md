@@ -254,4 +254,15 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_command_http_routes` | Real server: GET `/api/control`; POST send without header, with a wrong body, with a value out of range, valid; POST stop | Fingerprint `be45cb26`, beacons with command state, table, limit 32, no advertising fields; 403; 400; 400; version 1, beacon 5 behind, none rejected; stopped. |
 | `test_b7_command_page_uses_the_control_routes` | `station_gui.html` | Uses `/api/control`, `/api/control/send`, `/api/control/stop`; no advertising fields. |
 | `test_b7_log_file_format_and_sync` | A readout into the real `LogOutput` | 10 lines in the B4 format with ID 7. |
+| `test_b7_station_line_format` | `log_station` into the real `LogOutput` | Q6: `<time>,ID: Station,Station: <text>`. |
+| `test_b7_station_version_is_a_commit_or_unknown` | `station_version()` | A short commit hash (with `-dirty`) or `unknown`. |
+| `test_b7_cli_logs_start_and_readout_limit` | `main` with level 2, target 44, readouts 2, parallel 1; readout replaced, 2 finished | Q6: first line `start, version …, level 2, target 44, types DSA,DSL, parallel 1, readouts 2`; a `clock` line (S14); last `stop (readout limit reached)`. |
+| `test_b7_cli_logs_no_beacon_ctrl_c_and_error` | `main` ending with no readout, Ctrl+C, an error | `stop (no beacon to read out)`, `stop (Ctrl+C)`, `stop (error: no adapter)` and exit code 1. |
+| `test_b7_gui_logs_start_settings_stop_and_deactivation` | Controller: start twice, the same level twice, an ID list, deactivate and activate, stop, stop now | Q6: one `start`, two `settings` lines (none for the same values), `ID 5 deactivated`, `ID 5 activated`, `stop (after the current readouts)`; nothing for a stop when already stopped. |
+| `test_b7_gui_snapshot_shows_the_clock` | Controller without, then with a clock check 1.5 s ahead | `clock` None; then +1.5 s with a warning naming the server. |
+| `test_b7_ntp_offset_and_round_trip` | Local fake NTP server 2.5 s ahead, 50 ms each way | S14: offset and round trip as RFC 4330 (0.19 s). |
+| `test_b7_ntp_rejects_an_unusable_answer[...]` | Answer to another request, mode 3, stratum 0 | `ValueError`. |
+| `test_b7_ntp_no_answer_is_an_oserror` | A socket that never answers, timeout 0.2 s | `OSError`. |
+| `test_b7_clock_check_lines_and_warning` | Answers 0.5 s, −1.5 s, timeout, unreachable | Lines `clock -0.500 s …`, `clock +1.500 s …`, `clock not checked (no answer …)`, `(unreachable …)`; warnings for the last three. |
+| `test_b7_clock_check_repeats_every_interval` | Interval 0.05 s for 0.18 s | 3–5 checks; production interval 3600 s, warning above 1 s. |
 | `test_b7_messages_carry_their_arrival_time` | A readout with a clock that advances on every reading | Every message has `received_at`, one reading each, in arrival order (S5: stamped in the callback, not at the write). |
