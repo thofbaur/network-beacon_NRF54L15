@@ -228,8 +228,9 @@ def test_b7_state_keeps_the_header_v2_fields(st, tmp_path):
     last readout with header v2; an older beacon leaves them as they were."""
     store = st.BeaconStateStore(tmp_path, clock=Clock())
     result = st.ReadoutResult(48, finished=True, firmware="2.0.0", boot_count=7, reset_cause="3 (watchdog)",
-                              discarded=12, address="C4:12:34:56:78:9A")
+                              discarded=12, address="C4:12:34:56:78:9A", param_set=5)
     store.record_readout(advert(st, 48), result)
+    assert store.rows[48]["param_version"] == "5", "Q8: the set version of the readout header"
     store.record_readout(advert(st, 48), st.ReadoutResult(48, finished=True))
     row = store.rows[48]
     assert (row["firmware"], row["boot_count"], row["reset_cause"], row["discarded"], row["address"]) == (

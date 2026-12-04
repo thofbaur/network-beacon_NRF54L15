@@ -74,7 +74,7 @@ DSA_NUS_FLAG_CONNECT_STATUS = 0x08
 # identity address. Decoded into the new fields only (0x05 already gave the
 # first three lines).
 DSA_NUS_FLAG_HEADER_V2 = 0x0A
-HEADER_V2_LEN = 24
+HEADER_V2_LEN = 25
 RESET_CAUSES = {0: "unknown", 1: "power-on", 2: "pin", 3: "watchdog", 4: "software",
                 5: "lockup", 6: "brownout", 7: "debugger", 8: "wake"}
 DSA_NUS_PAYLOAD_LENGTHS = {
@@ -530,6 +530,7 @@ def parse_header_v2_payload(payload: bytes) -> tuple[str, ...]:
         f"Contacts Discarded: {uint24_be_decode(payload[12:15])}",
         f"Firmware: {payload[15]}.{payload[16]}.{payload[17]}",
         "Address: " + ":".join(f"{b:02X}" for b in payload[18:24]),
+        f"Parameter Set: {payload[24]}",
     )
 
 

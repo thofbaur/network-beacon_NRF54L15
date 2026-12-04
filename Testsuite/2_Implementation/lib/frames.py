@@ -38,10 +38,10 @@ def time_contacts_voltage(uptime: int, contacts: int, mv: int) -> bytes:
 
 def header_v2(uptime: int, contacts: int, mv: int, boot_count: int = 1, reset_cause: int = 1,
               discarded: int = 0, version: tuple[int, int, int] = (2, 0, 0),
-              address: bytes = bytes.fromhex("C41234567890")) -> bytes:
+              address: bytes = bytes.fromhex("C41234567890"), param_set: int = 0) -> bytes:
     """Readout header v2 (S6), sent by beacons from 2.0 right after 0x05."""
     return (bytes([FLAG_HEADER_V2]) + be(uptime, 4) + be(contacts, 3) + be(mv, 2) + be(boot_count, 2)
-            + bytes([reset_cause]) + be(discarded, 3) + bytes(version) + address)
+            + bytes([reset_cause]) + be(discarded, 3) + bytes(version) + address + bytes([param_set]))
 
 
 def data(contacts: list[tuple[int, int, int]]) -> bytes:

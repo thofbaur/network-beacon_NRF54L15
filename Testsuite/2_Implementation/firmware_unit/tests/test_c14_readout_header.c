@@ -20,6 +20,7 @@ static int stub_contacts_err;
 static uint32_t stub_discarded;
 static uint16_t stub_voltage = 3000;
 static int stub_voltage_err;
+static uint8_t stub_param_version;
 
 int network_get_contact_count(uint32_t *count)
 {
@@ -30,6 +31,11 @@ int network_get_contact_count(uint32_t *count)
 uint32_t network_get_discarded_contacts(void)
 {
 	return stub_discarded;
+}
+
+uint8_t param_set_version(void)
+{
+	return stub_param_version;
 }
 
 int battery_voltage_read_mv(uint16_t *voltage_mv)
@@ -49,6 +55,7 @@ static void setup(void)
 	stub_discarded = 0;
 	stub_voltage = 3000;
 	stub_voltage_err = 0;
+	stub_param_version = 0;
 }
 
 MT_TEST(c14_reset_cause_mapping)
@@ -109,12 +116,13 @@ MT_TEST(c14_header_layout)
 	stub_contacts = 70000;
 	stub_discarded = 1234;
 	stub_voltage = 2950;
+	stub_param_version = 7;
 	/* Zephyr order: least significant byte first */
 	for (int i = 0; i < 6; i++) {
 		shim_bt.identity.a.val[i] = address[5 - i];
 	}
 
-	MT_ASSERT_EQ(25, sizeof(out));
+	MT_ASSERT_EQ(26, sizeof(out));
 	MT_ASSERT_EQ(0, readout_header_build(out, &reported));
 	MT_ASSERT_EQ(DSA_NUS_FLAG_HEADER_V2, out[0]);
 	MT_ASSERT_EQ(123456, sys_get_be32(&p[HEADER_V2_POS_TIMER]));
@@ -128,7 +136,9 @@ MT_TEST(c14_header_layout)
 	MT_ASSERT_EQ(1, p[HEADER_V2_POS_VERSION + 1]);
 	MT_ASSERT_EQ(3, p[HEADER_V2_POS_VERSION + 2]);
 	MT_ASSERT_MEM_EQ(address, &p[HEADER_V2_POS_ADDRESS], 6);
-	MT_ASSERT_EQ(HEADER_V2_LEN, HEADER_V2_POS_ADDRESS + 6);
+	MT_ASSERT_EQ(HEADER_V2_POS_PARAM_VERSION, HEADER_V2_POS_ADDRESS + 6);
+	MT_ASSERT_EQ(7, p[HEADER_V2_POS_PARAM_VERSION]);
+	MT_ASSERT_EQ(HEADER_V2_LEN, HEADER_V2_POS_PARAM_VERSION + 1);
 }
 
 MT_TEST(c14_header_saturates_and_survives_a_missing_voltage)

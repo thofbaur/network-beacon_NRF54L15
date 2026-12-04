@@ -146,6 +146,7 @@ class ReadoutResult:
     discarded: Optional[int] = None  # contacts lost since the last complete readout
     firmware: Optional[str] = None
     address: Optional[str] = None
+    param_set: Optional[int] = None  # running parameter-set version (Q8)
     duration_s: float = 0.0
 
     @property
@@ -166,7 +167,8 @@ class ReadoutResult:
         parts.append(f"{self.self_reports} self-reports, {self.eco_sessions} eco sessions, "
                      f"{self.duration_s:.1f} s, {end}")
         if self.firmware is not None:
-            parts.append(f"firmware {self.firmware}, boot {self.boot_count}, reset {self.reset_cause}")
+            parts.append(f"firmware {self.firmware}, parameter set {self.param_set}, boot {self.boot_count}, "
+                         f"reset {self.reset_cause}")
         if self.discarded:
             parts.append(f"{self.discarded} contacts discarded (storage full)")
         if self.rejected:
@@ -286,6 +288,7 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
             result.discarded = int(fields["Contacts Discarded"])
             result.firmware = fields["Firmware"]
             result.address = fields["Address"]
+            result.param_set = int(fields["Parameter Set"])
         if flag in ACKABLE_FLAGS:
             result.batches += 1
             count = payload[0]
@@ -408,7 +411,7 @@ class BeaconStateStore:
         if result.firmware is not None:
             row.update(firmware=result.firmware, boot_count=str(result.boot_count),
                        reset_cause=result.reset_cause, discarded=str(result.discarded),
-                       address=result.address)
+                       address=result.address, param_version=str(result.param_set))
         self.write()
 
     def record_failure(self, advert: Advert) -> None:

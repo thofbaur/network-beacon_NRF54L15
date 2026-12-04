@@ -544,8 +544,8 @@ def test_g19_parameter_set_confirmed_kept_and_advertised(hil_beacon, laptop):
     """A set over a command connection from the laptop's own Bluetooth:
     answered `applied` after it is saved, the value applied, the same
     version again answered `already running` without applying it, the
-    version kept across a reset and advertised as the 4th manufacturer
-    byte."""
+    version kept across a reset, advertised as the 4th manufacturer
+    byte and reported in the readout header (Q8)."""
     dc = laptop.dc
     dut, a = hil_beacon.dut_a, hil_beacon.boards.dk_a.beacon_id
     assert dut.wait_for(r"Fleet key fingerprint (\w+)", timeout=5).group(1) == "be45cb26"
@@ -558,6 +558,8 @@ def test_g19_parameter_set_confirmed_kept_and_advertised(hil_beacon, laptop):
     hil_beacon.reset_a(wait_for=rf"Parameter set: DSA version {version}\b")
     assert not any("No stored network parameters" in line for line in dut.lines)
     assert laptop.advertised_version(a) == version
+    readout = full_readout(hil_beacon)
+    assert readout.header is not None and readout.header["Parameter Set"] == str(version), readout.header
 
 
 @pytest.mark.ble
@@ -698,6 +700,7 @@ def test_g22_readout_header_v2(lab, hil_beacon, nearby):
     assert h["Firmware"] == "2.0.0"
     assert re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", h["Address"]), h["Address"]
     assert h["Contacts Discarded"] == "0"
+    assert re.fullmatch(r"\d+", h["Parameter Set"]), h  # Q8; the value itself in G19
     boots = int(h["Boot Count"])
     assert boots >= 1
     lab.reset_a()

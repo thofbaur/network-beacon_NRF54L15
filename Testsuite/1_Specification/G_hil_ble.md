@@ -199,7 +199,7 @@ hides addresses).
 | Input | The laptop (bleak, the station's `dsa_command.send_set`, test key; `2_Implementation/hil/laptop.py`) sends the next version with `P_RSSI_NETWORK = 70` over a command connection; the same version again; J-Link reset of DK A; scan |
 | Requirements | Bluetooth adapter |
 | Implementation | `test_g19_parameter_set_confirmed_kept_and_advertised` |
-| Expected result | Boot line `Fleet key fingerprint be45cb26`; answer `applied`, `Parameter set accepted: DSA version n` and `Network RSSI threshold set to -70 dBm`; the second answer `already running` (running n), `Parameter set: version n already running`, no RSSI line; after the reset `Parameter set: DSA version n`, no `No stored network parameters`; the advertisement's 4th byte is n. |
+| Expected result | Boot line `Fleet key fingerprint be45cb26`; answer `applied`, `Parameter set accepted: DSA version n` and `Network RSSI threshold set to -70 dBm`; the second answer `already running` (running n), `Parameter set: version n already running`, no RSSI line; after the reset `Parameter set: DSA version n`, no `No stored network parameters`; the advertisement's 4th byte is n; a readout's header v2 has `Parameter Set: n` (Q8). |
 
 ### G20 – Parameter sets rejected; readout and command connections apart (Q10, Q17)
 
@@ -226,7 +226,7 @@ hides addresses).
 | Input | `beacon_hil`; a full readout; reset of DK A; a second full readout |
 | Requirements | DK A |
 | Implementation | `test_g22_readout_header_v2` |
-| Expected result | Both readouts carry header v2 (after 0x05): `Firmware: 2.0.0`, an address `XX:XX:XX:XX:XX:XX` (the same both times), `Contacts Discarded: 0`; the boot count of the second is one more; its reset cause is pin, debugger or software. |
+| Expected result | Both readouts carry header v2 (after 0x05): `Firmware: 2.0.0`, an address `XX:XX:XX:XX:XX:XX` (the same both times), `Contacts Discarded: 0`, a `Parameter Set` number (Q8); the boot count of the second is one more; its reset cause is pin, debugger or software. |
 
 ### G23 – Station reads a beacon with ID 48 (Q12)
 

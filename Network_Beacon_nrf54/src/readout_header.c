@@ -11,6 +11,7 @@
 #include "battery_voltage.h"
 #include "boot_info.h"
 #include "network.h"
+#include "param_set.h"
 #include "readout_header.h"
 
 #define COUNT_24_MAX 0x00ffffffU
@@ -63,6 +64,9 @@ int readout_header_build(uint8_t out[1 + HEADER_V2_LEN], uint32_t *discarded_out
 	p[HEADER_V2_POS_VERSION + 1] = APP_VERSION_MINOR;
 	p[HEADER_V2_POS_VERSION + 2] = APP_PATCHLEVEL;
 	put_identity_address(&p[HEADER_V2_POS_ADDRESS]);
+	/* Sets are complete (defaults, then the set): with the firmware
+	 * version this is the beacon's whole settings state (Q8). */
+	p[HEADER_V2_POS_PARAM_VERSION] = param_set_version();
 	if (discarded_out) {
 		*discarded_out = discarded;
 	}

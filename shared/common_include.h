@@ -21,6 +21,7 @@
  *  12  Contacts discarded             3   since the last complete readout
  *  15  Firmware version               3   major, minor, patch
  *  18  Identity address               6   most significant byte first
+ *  24  Parameter-set version          1   running set (Q8, Q17); 0 = never set
  * The first three fields are those of 0x05.
  */
 #define DSA_NUS_FLAG_HEADER_V2			0x0A
@@ -32,7 +33,8 @@
 #define HEADER_V2_POS_DISCARDED			12
 #define HEADER_V2_POS_VERSION			15
 #define HEADER_V2_POS_ADDRESS			18
-#define HEADER_V2_LEN				24
+#define HEADER_V2_POS_PARAM_VERSION		24
+#define HEADER_V2_LEN				25
 
 /* Reset cause of the current boot (hwinfo bits, one value, most telling
  * first: watchdog, lockup, brownout, software, pin, debugger, power-on). */

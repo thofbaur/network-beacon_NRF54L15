@@ -25,7 +25,7 @@ repository, read as they are at test time.
 | `test_a1_flags_are_unique` | The 8 header flag values | No two flags share a value. |
 | `test_a1_ack_magic_cannot_collide` | `DSA_NUS_ACK_MAGIC`; flag values; characters `'s'`, `'t'` | Magic is `0xAC`, differs from every flag and from the `"st"` start command. |
 | `test_a1_fixed_payload_lengths_match_base[...]` | Logger `DSA_NUS_PAYLOAD_LENGTHS`; Base `DSA_TIME_LEN`, `DSA_VOLTAGE_LEN`, `DSA_CONTROL_LEN`, `DSA_TIME_CONTACT_VOLTAGE_LEN` | TIME 4, VOLTAGE 2, CONTROL 8, TIME_CONTACTS_VOLTAGE 9 in both. |
-| `test_a1_header_v2_layout_matches_logger` | `HEADER_V2_*` of `common_include.h`; logger length; `frames.header_v2` | Length 24 in both; offsets 0, 4, 7, 9, 11, 12, 15, 18; the first 9 payload bytes equal 0x05's. |
+| `test_a1_header_v2_layout_matches_logger` | `HEADER_V2_*` of `common_include.h`; logger length; `frames.header_v2` | Length 25 in both; offsets 0, 4, 7, 9, 11, 12, 15, 18, 24; the first 9 payload bytes equal 0x05's; the logger reads the last byte as `Parameter Set` (Q8). |
 | `test_a1_reset_causes_match_logger` | `RESET_CAUSE_*` of `common_include.h`; `RESET_CAUSES` of the logger | Same values and names. |
 | `test_a1_connect_status_payload_is_one_byte` | Logger length for `DSA_NUS_FLAG_CONNECT_STATUS` | 1. |
 | `test_a1_entry_sizes_agree[...]` | Logger `DSA_DATA_SET_LEN` / `DSA_SELF_REPORT_ENTRY_LEN` / `DSA_ECO_LOG_ENTRY_LEN`; Base `*_SET_LEN`; beacon `NETWORK_CONTACT_ENTRY_SIZE` / `SELF_REPORT_ENTRY_SIZE` / `ECO_LOG_ENTRY_SIZE` | 5 / 3 / 6 bytes, identical in all three. |

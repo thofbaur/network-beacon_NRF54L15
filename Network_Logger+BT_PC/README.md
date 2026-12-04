@@ -35,9 +35,10 @@ fixes B8).
   after `Current Timer` / `Contact Count` / `Voltage`, the lines
   `Boot Count`, `Reset Cause` (e.g. `3 (watchdog)`), `Contacts Discarded`
   (lost to a full store since the last complete readout), `Firmware` and
-  `Address` (the chip's Bluetooth identity address). The last values go
+  `Address` (the chip's Bluetooth identity address) and `Parameter Set`
+  (the running parameter-set version, 0 = never set; Q8). The last values go
   into `Last_Beacon_State.log` (`firmware`, `boot_count`, `reset_cause`,
-  `discarded`, `address`); the GUI marks a reset other than power-on or pin
+  `discarded`, `address`; the set version into `param_version`); the GUI marks a reset other than power-on or pin
   and any discarded contacts. Beacons of 1.x leave them empty.
 
 ## Setup

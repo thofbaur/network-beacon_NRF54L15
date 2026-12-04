@@ -613,10 +613,14 @@ Decision:
   or debugger reset, and a boot shorter than the feed interval was reset
   by the count of the earlier boot (G25). Test-only `hg` command
   (`CONFIG_DSA_DEV_WATCHDOG_HANG_TRIGGER`, refused by E3).
-- **Header v2 (S6, S13, Q5).** `DSA_NUS_FLAG_HEADER_V2` 0x0A, 24 bytes:
+- **Header v2 (S6, S13, Q5, Q8).** `DSA_NUS_FLAG_HEADER_V2` 0x0A, 25 bytes:
   timer, contacts, voltage (as 0x05), boot count, reset cause, contacts
   discarded since the last complete readout, firmware version (major,
-  minor, patch), identity address. The beacon sends 0x05 first and 0x0A
+  minor, patch), identity address, running parameter-set version (Q8,
+  added 2026-12-04; 0 = never set). A set is always complete (defaults,
+  then the set, Q17), so the set version with the firmware version is the
+  beacon's whole settings state, logged at every readout; this replaces
+  the settings checksum in the advertisement planned as Q8. The beacon sends 0x05 first and 0x0A
   right after it: the DK Base, the UART logger and the postprocessing read
   a readout as before (the Base writes 0x0A as a `DEFAULT` line), the
   station decodes both. No self-report or eco-session counts (the station

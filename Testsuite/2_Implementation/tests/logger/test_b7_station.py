@@ -279,19 +279,20 @@ def test_b7_readout_with_header_v2(st):
     data = [(i, 100 + i, 50) for i in range(2)]
     notes = [frames.time_contacts_voltage(1234, 2, 3000),
              frames.header_v2(1234, 2, 3000, boot_count=7, reset_cause=3, discarded=12, version=(2, 0, 1),
-                              address=bytes.fromhex("C4123456789A")),
+                              address=bytes.fromhex("C4123456789A"), param_set=4),
              frames.data(data), frames.finished()]
     link = FakeLink(Events(), notes)
     result, out = run_readout(st, link)
     lines = [line for _id, line in out.lines]
-    assert lines[:9] == ["Status: 32", "Current Timer: 1234", "Contact Count: 2", "Voltage: 3000",
+    assert lines[:10] == ["Status: 32", "Current Timer: 1234", "Contact Count: 2", "Voltage: 3000",
                          "Boot Count: 7", "Reset Cause: 3 (watchdog)", "Contacts Discarded: 12",
-                         "Firmware: 2.0.1", "Address: C4:12:34:56:78:9A"]
+                         "Firmware: 2.0.1", "Address: C4:12:34:56:78:9A",
+                          "Parameter Set: 4"]
     assert result.finished and result.contacts == 2 and result.uptime_s == 1234
-    assert (result.boot_count, result.reset_cause, result.discarded, result.firmware, result.address) == (
-        7, "3 (watchdog)", 12, "2.0.1", "C4:12:34:56:78:9A")
+    assert (result.boot_count, result.reset_cause, result.discarded, result.firmware, result.address,
+            result.param_set) == (7, "3 (watchdog)", 12, "2.0.1", "C4:12:34:56:78:9A", 4)
     text = result.summary()
-    assert "firmware 2.0.1, boot 7, reset 3 (watchdog)" in text and "12 contacts discarded" in text
+    assert "firmware 2.0.1, parameter set 4, boot 7, reset 3 (watchdog)" in text and "12 contacts discarded" in text
 
 
 def test_b7_summary_line(st):

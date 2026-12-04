@@ -77,16 +77,20 @@ def test_a1_fixed_payload_lengths_match_base(header, base_parser, flag, base_def
 
 
 def test_a1_header_v2_layout_matches_logger(header):
-    """S6: offsets in common_include.h, decoded the same way by dsa_logger."""
+    """S6, Q8: offsets in common_include.h, decoded the same way by dsa_logger."""
     import frames
 
     logger = dsa_logger()
-    assert header["HEADER_V2_LEN"] == logger.HEADER_V2_LEN == 24
+    assert header["HEADER_V2_LEN"] == logger.HEADER_V2_LEN == 25
     assert logger.DSA_NUS_PAYLOAD_LENGTHS[header["DSA_NUS_FLAG_HEADER_V2"]] == header["HEADER_V2_LEN"]
     positions = [header[n] for n in ("HEADER_V2_POS_TIMER", "HEADER_V2_POS_CONTACTS", "HEADER_V2_POS_VOLTAGE",
                                      "HEADER_V2_POS_BOOT_COUNT", "HEADER_V2_POS_RESET_CAUSE",
-                                     "HEADER_V2_POS_DISCARDED", "HEADER_V2_POS_VERSION", "HEADER_V2_POS_ADDRESS")]
-    assert positions == [0, 4, 7, 9, 11, 12, 15, 18]
+                                     "HEADER_V2_POS_DISCARDED", "HEADER_V2_POS_VERSION", "HEADER_V2_POS_ADDRESS",
+                                     "HEADER_V2_POS_PARAM_VERSION")]
+    assert positions == [0, 4, 7, 9, 11, 12, 15, 18, 24]
+    # the decoder reads the set version from the last byte
+    lines = logger.parse_payload(header["DSA_NUS_FLAG_HEADER_V2"], frames.header_v2(1, 1, 1, param_set=9)[1:], b"")
+    assert lines[-1] == "Parameter Set: 9"
     # the first three fields are those of 0x05
     v2 = frames.header_v2(1234, 56, 3000)
     assert v2[1:10] == frames.time_contacts_voltage(1234, 56, 3000)[1:]

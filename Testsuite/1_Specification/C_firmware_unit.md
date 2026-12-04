@@ -499,6 +499,6 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c14_reset_cause_mapping` | Each hwinfo bit; none; combinations | power-on (also no bit), pin, watchdog, software, lockup, brownout, debugger, wake, unknown; watchdog before pin, lockup before software. |
 | `c14_boot_count_rises_per_boot_and_cause_is_cleared` | Three inits; pin, then watchdog | Count 1, 2, 3; cause of the current boot; cause cleared after reading. |
 | `c14_unreadable_reset_cause_is_unknown` | hwinfo `-ENOTSUP` | Cause unknown; count still 1. |
-| `c14_header_layout` | Uptime 123 456 s, 70 000 contacts, 1 234 discarded, 2 950 mV, boot 2, version 2.1.3, address C4:12:34:56:78:9A | 25 bytes; flag 0x0A; every field at its `HEADER_V2_POS_*`; address most significant byte first; reported discard count returned. |
+| `c14_header_layout` | Uptime 123 456 s, 70 000 contacts, 1 234 discarded, 2 950 mV, boot 2, version 2.1.3, address C4:12:34:56:78:9A, parameter set 7 | 26 bytes; flag 0x0A; parameter set 7 in the last byte (Q8); every field at its `HEADER_V2_POS_*`; address most significant byte first; reported discard count returned. |
 | `c14_header_saturates_and_survives_a_missing_voltage` | 2^24 contacts, 2^25 discarded, voltage error | 0xFFFFFF, 0xFFFFFF, 0xFFFF. |
 | `c14_no_header_without_the_contact_count` | Contact count `-EIO` | `-EIO`, no header. |

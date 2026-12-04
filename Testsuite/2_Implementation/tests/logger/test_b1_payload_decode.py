@@ -88,13 +88,14 @@ def test_b1_eco_session(log, enter, leave):
 def test_b1_header_v2_adds_the_new_fields(log):
     """S6: 0x05 gives timer, contacts and voltage; header v2 only the rest."""
     v2 = frames.header_v2(1234, 56, 3000, boot_count=0xFFFF, reset_cause=3, discarded=0xFFFFFF,
-                          version=(2, 10, 255), address=bytes.fromhex("C4123456789A"))
+                          version=(2, 10, 255), address=bytes.fromhex("C4123456789A"), param_set=200)
     assert decode(log, v2) == (
         "Boot Count: 65535",
         "Reset Cause: 3 (watchdog)",
         "Contacts Discarded: 16777215",
         "Firmware: 2.10.255",
         "Address: C4:12:34:56:78:9A",
+        "Parameter Set: 200",
     )
     assert decode(log, v2[:-1]) == ()  # wrong length
     assert "unknown" in decode(log, frames.header_v2(1, 1, 1, reset_cause=99))[1]
