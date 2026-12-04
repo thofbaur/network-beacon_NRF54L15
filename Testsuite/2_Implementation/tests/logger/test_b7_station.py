@@ -332,6 +332,28 @@ def test_b7_station_reads_beacons_in_turn_and_retries_failed_connects(st, monkey
     assert sum(line == "Transfer complete. Disconnecting" for _i, line in out.lines) == 2
 
 
+
+def test_b7_readout_limit_survives_a_failed_connect(st, monkeypatch):
+    """G25 (2026-12-03): with readouts=1, a connection Windows aborts held
+    its link during RETRY_DELAY_S and counted as the outstanding readout, so
+    the run ended without a result. The station must try again."""
+    monkeypatch.setattr(st, "RETRY_DELAY_S", 0.05)
+    FakeScanner.rounds = [[("DSA", mfg(1, 0, 5))], [("DSA", mfg(1, 0, 5))]]
+    events = Events()
+    attempts = []
+
+    def factory(device):
+        attempts.append(device)
+        if len(attempts) == 1:
+            raise OSError("Der Vorgang wurde durch den Benutzer abgebrochen")
+        return FakeLink(events, transfer(2))
+
+    results = asyncio.run(st.run_station(FakeOutput(events), level=3, target=1, readouts=1, scan_timeout=0.5,
+                                         link_factory=factory, scanner_factory=FakeScanner,
+                                         report=lambda _m: None))
+    assert len(attempts) == 2
+    assert [r.beacon_id for r in results] == [1] and results[0].finished
+
 # --- parallel readouts (S23) -----------------------------------------------
 
 class SlowLink(FakeLink):

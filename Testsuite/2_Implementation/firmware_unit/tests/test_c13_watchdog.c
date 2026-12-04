@@ -24,10 +24,19 @@ static void setup(void)
 	MT_ASSERT_EQ(0, storage_work_queue_init());
 }
 
+/* Init: it feeds once at once (a count left running by an earlier boot,
+ * G25); the feed counter then starts at 0 for the rounds. */
+static void init_ok(void)
+{
+	MT_ASSERT_EQ(0, beacon_watchdog_init());
+	MT_ASSERT_EQ(1, shim_wdt.feeds);
+	shim_wdt.feeds = 0;
+}
+
 /* Init and let both queues answer their first probe. */
 static void start(void)
 {
-	MT_ASSERT_EQ(0, beacon_watchdog_init());
+	init_ok();
 	shim_run_ready_work();
 }
 
@@ -44,6 +53,16 @@ MT_TEST(c13_init_runs_in_sleep_with_the_configured_timeout)
 	MT_ASSERT_EQ(0, shim_wdt.options & WDT_OPT_PAUSE_IN_SLEEP);
 	/* a feed round leaves room for missed rounds within the timeout */
 	MT_ASSERT(CONFIG_DSA_WATCHDOG_FEED_INTERVAL_MS * 4 <= CONFIG_DSA_WATCHDOG_TIMEOUT_MS);
+}
+
+MT_TEST(c13_init_feeds_once_at_start)
+{
+	/* G25 (2026-12-03): the watchdog keeps counting through a software or
+	 * debugger reset; without a feed at start a boot shorter than the feed
+	 * interval was reset by the count of an earlier boot. */
+	setup();
+	MT_ASSERT_EQ(0, beacon_watchdog_init());
+	MT_ASSERT_EQ(1, shim_wdt.feeds);
 }
 
 MT_TEST(c13_init_fails_without_the_device_or_on_driver_errors)
@@ -77,7 +96,7 @@ MT_TEST(c13_fed_when_queues_answer_and_advertising_runs)
 MT_TEST(c13_not_fed_before_the_probes_ran)
 {
 	setup();
-	MT_ASSERT_EQ(0, beacon_watchdog_init());
+	init_ok();
 	MT_ASSERT(!beacon_watchdog_round());
 	MT_ASSERT_EQ(0, shim_wdt.feeds);
 }
@@ -99,7 +118,7 @@ MT_TEST(c13_hung_transfer_queue_starves_the_watchdog)
 MT_TEST(c13_a_late_probe_answer_feeds_again)
 {
 	setup();
-	MT_ASSERT_EQ(0, beacon_watchdog_init());
+	init_ok();
 	/* a long readout: the transfer queue answers only after two rounds */
 	MT_ASSERT(!beacon_watchdog_round());
 	MT_ASSERT(!beacon_watchdog_round());
@@ -149,6 +168,7 @@ MT_TEST(c13_rounds_run_periodically)
 
 MT_MAIN(
 	MT_CASE(c13_init_runs_in_sleep_with_the_configured_timeout),
+	MT_CASE(c13_init_feeds_once_at_start),
 	MT_CASE(c13_init_fails_without_the_device_or_on_driver_errors),
 	MT_CASE(c13_fed_when_queues_answer_and_advertising_runs),
 	MT_CASE(c13_not_fed_before_the_probes_ran),

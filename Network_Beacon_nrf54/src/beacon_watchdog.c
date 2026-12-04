@@ -107,6 +107,12 @@ int beacon_watchdog_init(void)
 		printk("Watchdog setup failed (err %d)\n", err);
 		return err;
 	}
+	/* Feed once now. A watchdog started in an earlier boot keeps running
+	 * through a software or debugger reset (only power-on and its own
+	 * reset stop it), and the first round comes only after the feed
+	 * interval: a boot that is reset again before it (G25, 2026-12-03:
+	 * a reset every 12 s) would otherwise be reset by the old count. */
+	(void)wdt_feed(wdt, wdt_channel);
 	atomic_set(&storage_answered, 0);
 	atomic_set(&transfer_answered, 0);
 	radio_fail_rounds = 0U;

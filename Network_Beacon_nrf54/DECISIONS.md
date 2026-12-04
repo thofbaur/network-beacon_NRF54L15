@@ -608,7 +608,10 @@ Decision:
   connection is up; advertising must be missing in two rounds in a row. A
   hung queue or advertising that does not come back ends in a reset within
   60–75 s (F4; DK B 2026-12-01: 64 s). A long readout or flash operation
-  may miss a round or two without a reset. Test-only `hg` command
+  may miss a round or two without a reset. Fed once at start
+  (2026-12-03, Findings 15): the count keeps running through a software
+  or debugger reset, and a boot shorter than the feed interval was reset
+  by the count of the earlier boot (G25). Test-only `hg` command
   (`CONFIG_DSA_DEV_WATCHDOG_HANG_TRIGGER`, refused by E3).
 - **Header v2 (S6, S13, Q5).** `DSA_NUS_FLAG_HEADER_V2` 0x0A, 24 bytes:
   timer, contacts, voltage (as 0x05), boot count, reset cause, contacts

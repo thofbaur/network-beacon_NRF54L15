@@ -155,3 +155,9 @@ n; 2026-11-24) starts scanning at boot with `CONFIG_DSA_READOUT_LEVEL`;
 | Requirements | DK A, DK B with vcom; `--slow` |
 | Implementation | `test_h14_logger_stall_bridged_by_the_receive_buffer` |
 | Expected result | Without a pause all 5 000 contacts arrive with both readers. The logger loses no contact up to a 5 s pause and sees `Transfer complete` every time. The reference is printed only (S4 in `Release 2.0.md`; 2026-11-25: 0 missing after 0.5 s, about 820 after 1 s, about 2 400 after 2 s, about 4 100 after 5 s; no fake records, the parser dropped the cut frames). |
+
+**Since 2026-12-03 (`Release 2.0.md` 6.6):** the DK Base and the UART logger
+are retired. The H tests through the Base (H5, H6, H9, H12, H13, H14) stay
+runnable for the fallback but are no longer part of the release gate; G24
+replaces H9, G25 replaces H12, H13 is dropped (it tested the Base → logger
+path of B19).

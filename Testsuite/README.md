@@ -39,8 +39,8 @@ when installed).
 | `pytest --hil 2_Implementation/tests/hil/test_f_dk_a.py` | F | DK A, `0_Environment/boards.toml` |
 | `pytest --hil 2_Implementation/tests/hil/test_g_ble.py` | G | DK A + Bluetooth adapter |
 | `pytest --hil 2_Implementation/tests/hil/test_h_two_dk.py` | H | DK A + DK B (+ Bluetooth) |
-| `pytest --hil --slow …` | adds F3, G7, G8, G10, G11, H8, H10, H12, H14 | as above, hours |
-| `pytest --hil -m tags` | H9; with `--slow` also H13 (the tag is read out and emptied) | tags listed in `boards.toml` |
+| `pytest --hil --slow …` | adds F3, G7, G8, G10, G11, G25, H8, H10, H12, H14 | as above, hours |
+| `pytest --hil -m tags` | G24 (station, replaces H9), H9; with `--slow` also H13 (the tag is read out and emptied) | tags listed in `boards.toml` |
 | `python 2_Implementation/firmware_unit/build.py --run` | C without pytest | C compiler |
 | `1_Specification/TAG_CHECKLIST.md` | I | tags, Base, lab equipment |
 

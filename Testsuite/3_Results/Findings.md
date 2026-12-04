@@ -22,6 +22,8 @@ Status values: **Open** · **Fix in progress** · **Fixed (commit)** · **Accept
 | 12 | Medium | `Transfer complete` missing in 22 % of the field readouts that delivered all contacts; not finding 10 (details below) | C7 `finished_is_detected_for_the_raw_output`; H12 (Base ends the link); field data | 2026-11-24 | Fix in progress (Base fix 2026-11-24; the field condition is not reproduced, check with the next field logs) |
 | 13 | Low | One contact missing in G8 (36431 of 36432): test expectation, not a firmware defect (details below) | G8 | 2026-11-24 | Fixed (test, commit "Fix B17", 2026-11-24) |
 | 14 | Medium | A logger stall of 1 s or more loses Base output: pyserial's default receive buffer (4 KB on Windows) is too small (details below) | H14; B6 `uart_requests_large_receive_buffer` | 2026-11-25 | Fixed (commit "Fix S4 buffer: logger requests a 1 MB receive buffer", 2026-11-25; B6, H14 on DK A + DK B) |
+| 15 | Medium | The S2 watchdog resets a beacon that boots again within 15 s of a software or debugger reset (details below) | C13 `init_feeds_once_at_start`; G25 | 2026-12-03 | Fixed (commit "G24 + G25: station tests, watchdog start feed, station readout limit", 2026-12-04; C13, F4, G25 on DK A: 0 watchdog boots in 100 readouts) |
+| 16 | Low | The station's readout limit ends a run after a connection Windows aborted, without a result (details below) | B7 `readout_limit_survives_a_failed_connect`; G16, G23, G25 | 2026-12-03 | Fixed (commit "G24 + G25: station tests, watchdog start feed, station readout limit", 2026-12-04; B7, G16, G23, G25 on DK A) |
 
 ## Details
 
@@ -444,3 +446,38 @@ Fix: `UartInput.open()` requests `UART_RX_BUFFER_SIZE` (1 MB) with
 `set_buffer_size` where pyserial offers it (Windows). Tests: B6
 `uart_requests_large_receive_buffer`, H14 (the logger's own `UartInput`).
 The rest of S4 (reader thread) is in `Release 2.0.md`.
+
+### 15 – Watchdog resets after short boots
+
+G25 (2026-12-03, the station form of H12: 100 × reset of DK A by the J-Link,
+then a station readout, about 12 s per round) found DK A booting after a
+watchdog reset 9 and 13 times in two runs, about every 70 s. No RTT log
+showed `Watchdog not fed`: the beacon never saw a hang.
+
+Cause: the watchdog keeps counting through a software or debugger reset
+(only power-on and its own reset stop it), and `beacon_watchdog_init()`
+fed it first in the round after `CONFIG_DSA_WATCHDOG_FEED_INTERVAL_MS`
+(15 s). A boot reset again before that never fed the count left running
+by an earlier boot, so it expired 60 s after the last real feed. In the
+field this needs a software reset (a fault) near the end of a feed
+interval; the beacon is then reset a second time and the header reports
+`watchdog` instead of the first cause.
+
+Fix: `beacon_watchdog_init()` feeds once right after `wdt_setup()`. Tests:
+C13 `init_feeds_once_at_start`; G25 now fails on any boot with reset
+cause watchdog; F4 (a real hang still resets).
+
+### 16 – Station readout limit and aborted connections
+
+In the same G25 run, 9 of 100 station runs (`run_station(readouts=1)`)
+returned without a result. Each followed a connection Windows aborted
+(`OSError 22`). The failed readout holds its link for `RETRY_DELAY_S`, and
+the loop condition `finished() + len(active) < readouts` counted it as the
+outstanding readout, so the loop ended and the run returned. Continuous
+operation (no limit) was not affected; G16, G23 and G25 were.
+
+Fix: the loop runs while `finished() < readouts` and waits while the
+running readouts would reach the limit; a failed connection lets it scan
+again. Test: B7 `readout_limit_survives_a_failed_connect` (fails without
+the fix); G25 2026-12-03: 0 of 100 without a result.
+

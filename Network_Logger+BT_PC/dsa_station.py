@@ -518,8 +518,12 @@ async def run_station(output: LogOutput, level: int = DEFAULT_LEVEL, target: Opt
         report(result.summary())
 
     try:
-        while readouts is None or finished() + len(active) < readouts:
-            if len(active) >= parallel:
+        while readouts is None or finished() < readouts:
+            # Wait while all links are busy, or while the running readouts
+            # would reach the limit. A failed connection holds its link for
+            # RETRY_DELAY_S and does not count: once it ends, the loop
+            # scans again (G25, 2026-12-03: it ended the run before).
+            if len(active) >= parallel or (readouts is not None and finished() + len(active) >= readouts):
                 await asyncio.wait(set(active.values()), return_when=asyncio.FIRST_COMPLETED)
                 continue
             busy_before, ended_before = bool(active), ended

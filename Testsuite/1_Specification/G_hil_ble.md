@@ -236,3 +236,21 @@ hides addresses).
 | Requirements | DK A, Bluetooth adapter |
 | Implementation | `test_g23_station_reads_forced_id_48` |
 | Expected result | Boot line `Forced device ID 48`; the advertisement carries ID 48; the readout finishes; every log line in the station format with `ID: 48` (regression 2e1f52d: ID 48 is the ASCII digit `'0'`), all 500 synthetic contacts, last line `Transfer complete. Disconnecting`. |
+
+### G24 – Station reads several beacons (6.6, replaces H9)
+
+| | |
+|---|---|
+| Input | `beacon_hil` on DK A (500 contacts), the tags of `boards.toml [tags]` in range; DK B quiet (Scan_New_Tags); `dsa_station.run_station` with no target, level 1, the default parallel links, until DK A and every tag finished a readout (≤ 600 s); results collected through the station's `state` hook |
+| Requirements | DK A, Bluetooth adapter, tags; `-m tags` |
+| Implementation | `test_g24_station_reads_several_beacons` |
+| Expected result | A finished readout of DK A and of every tag (with contacts); nothing rejected; every log line in the station format; DK A's 500 synthetic contacts complete. 2026-12-03: DK A and tag 153 on parallel links, one connection attempt aborted by Windows and retried. |
+
+### G25 – `finished` in every station readout (slow; 6.6, replaces H12)
+
+| | |
+|---|---|
+| Input | `beacon_hil` on DK A; 100 × (reset of DK A, wait for the fill line in the RTT log read in the background, one station readout with target DK A, level 1; 1.5 s more of RTT log); DK A's RTT log of every round kept in `<tmp_path>/<nnn>/rtt.txt` |
+| Requirements | DK A, Bluetooth adapter; `--slow` |
+| Implementation | `test_g25_finished_in_every_station_readout` |
+| Expected result | Every readout finished, the log ends with `Transfer complete. Disconnecting`, DK A's 500 synthetic contacts complete; no boot of DK A with reset cause `watchdog` in the readout header (finding 15). Counted only: readouts whose link DK A's 1 s timeout ended (`Central still connected after finished`): Windows keeps the link for a while after the station's disconnect (2026-12-03: 88 and 99 of 100); no data is lost. |

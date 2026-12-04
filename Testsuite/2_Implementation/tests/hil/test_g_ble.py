@@ -738,3 +738,138 @@ def test_g23_station_reads_forced_id_48(lab, nearby, require_force_id, tmp_path)
     problems = synthetic.check_complete(nearby.own(contacts), N)
     assert not problems, "; ".join(problems)
     assert text[-1] == "Transfer complete. Disconnecting"
+
+
+class _ReadoutRecorder:
+    """Duck-typed `state` for dsa_station.run_station: collects every
+    readout result (run_station returns them only at its end) and sets
+    `done` once each of `wanted` has finished a readout."""
+
+    def __init__(self, wanted: set[int]):
+        self.wanted = set(wanted)
+        self.results: list = []
+        self.failures: list[int] = []
+        self.done = asyncio.Event()
+
+    def record_advert(self, advert) -> None:
+        pass
+
+    def record_failure(self, advert) -> None:
+        self.failures.append(advert.beacon_id)
+
+    def record_readout(self, advert, result) -> None:
+        self.results.append(result)
+        if self.wanted <= {r.beacon_id for r in self.results if r.finished}:
+            self.done.set()
+
+
+G24_TIMEOUT_S = 600  # as H9: a tag holds a contact of DK A about every 1-2 min
+
+
+@pytest.mark.tags
+def test_g24_station_reads_several_beacons(lab, hil_beacon, nearby, tmp_path):
+    """Station form of H9 (6.6, the Base is retired): the station, with no
+    target and its default parallel links, reads DK A and every tag of
+    boards.toml [tags] until each finished a readout. Every log line is in
+    the station format; DK A's synthetic contacts arrive complete."""
+    from repo import dsa_station
+
+    if not lab.boards.tag_ids:
+        pytest.skip("no tags listed in boards.toml [tags]")
+    a = lab.boards.dk_a.beacon_id
+    wanted = {a, *lab.boards.tag_ids}
+    station = dsa_station()
+    log = station.LogOutput(tmp_path)
+
+    async def run() -> _ReadoutRecorder:
+        recorder = _ReadoutRecorder(wanted)
+        task = asyncio.create_task(station.run_station(log, level=1, state=recorder,
+                                                       parallel=station.DEFAULT_PARALLEL))
+        try:
+            await asyncio.wait_for(recorder.done.wait(), G24_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        return recorder
+
+    log.open()
+    try:
+        recorder = asyncio.run(run())
+    finally:
+        log.close()
+    finished = {r.beacon_id for r in recorder.results if r.finished}
+    for r in recorder.results:
+        print(r.summary())
+    assert wanted <= finished, f"no finished readout of {sorted(wanted - finished)} within {G24_TIMEOUT_S} s"
+    assert all(r.rejected == 0 for r in recorder.results), "notifications rejected"
+    lines = log.path.read_text(encoding="utf-8").splitlines()
+    parsed = [STATION_LINE.match(line) for line in lines]
+    assert all(parsed), f"lines not in the log format: {[l for l, m in zip(lines, parsed) if not m][:3]}"
+    own = [STATION_CONTACT.match(m.group(2)) for m in parsed if m.group(1) == str(a)]
+    contacts = [tuple(int(x) for x in c.groups()) for c in own if c]
+    problems = synthetic.check_complete([c for c in contacts if synthetic.contact_is_synthetic(c)], N)
+    assert not problems, "; ".join(problems)
+    for tag in lab.boards.tag_ids:
+        assert any(r.beacon_id == tag and r.finished and r.contacts > 0 for r in recorder.results), \
+            f"tag {tag}: no finished readout with contacts"
+
+
+G25_READOUTS = 100
+G25_BEACON_TIMEOUT_LINE = "Central still connected after finished"  # nus.c, B17 timeout path
+G25_FILL_LINE = "Filled network contact buffer"
+
+
+@pytest.mark.slow
+def test_g25_finished_in_every_station_readout(hil_beacon, nearby, tmp_path):
+    """Station form of H12 (6.6, the Base is retired): 100 readouts of DK A
+    by the station, each after a reset (500 contacts). Every readout ends
+    with 'finished' and `Transfer complete`, has all synthetic contacts, and
+    no boot of DK A was caused by its watchdog (S2; 2026-12-03: 9 of 100).
+    Whether the station or the beacon's 1 s timeout ended the link is only
+    counted: Windows keeps the link after the station's disconnect. DK A's
+    RTT log of every readout is kept in <tmp_path>/<nnn>/rtt.txt."""
+    from repo import dsa_station
+
+    station = dsa_station()
+    a = hil_beacon.boards.dk_a.beacon_id
+    dut = hil_beacon.dut_a
+    missing, incomplete, watchdog, beacon_ended = [], [], [], []
+    with dut.polled():
+        for i in range(G25_READOUTS):
+            folder = tmp_path / f"{i:03d}"
+            if i:
+                hil_beacon.reset_a(wait_for=None)  # the background poll reads the log
+                deadline = time.monotonic() + 30
+                while not any(G25_FILL_LINE in line for line in dut.lines):
+                    if time.monotonic() > deadline:
+                        break  # reported as a missing readout below; the log is kept
+                    time.sleep(0.1)
+                time.sleep(1.0)
+            log = station.LogOutput(folder)
+            log.open()
+            try:
+                results = asyncio.run(station.run_station(log, level=1, target=a, readouts=1, scan_timeout=60))
+            finally:
+                log.close()
+            text = [m.group(2) for m in map(STATION_LINE.match, log.path.read_text(encoding="utf-8").splitlines())
+                    if m]
+            result = results[-1] if results else None
+            if not (result and result.finished and text and text[-1] == "Transfer complete. Disconnecting"):
+                missing.append((i, result.contacts if result else None))
+            contacts = [tuple(int(x) for x in c.groups()) for c in map(STATION_CONTACT.match, text) if c]
+            if synthetic.check_complete(nearby.own(contacts), N):
+                incomplete.append(i)
+            if result and result.reset_cause and "watchdog" in result.reset_cause:
+                watchdog.append((i, result.boot_count))
+            time.sleep(1.5)  # past the beacon's 1 s timeout, before the next reset clears the log
+            if any(G25_BEACON_TIMEOUT_LINE in line for line in dut.lines):
+                beacon_ended.append(i)
+            (folder / "rtt.txt").write_text("\n".join(dut.lines), encoding="utf-8")
+    print(f"G25: not finished in {len(missing)}, incomplete in {len(incomplete)}, watchdog boots "
+          f"{len(watchdog)} {watchdog[:10]}, beacon timeout ended the link in {len(beacon_ended)} "
+          f"of {G25_READOUTS} readouts; RTT logs in {tmp_path}")
+    assert not missing, f"readouts without 'finished' / 'Transfer complete' (index, contacts): {missing[:10]}"
+    assert not incomplete, f"readouts with synthetic contacts missing: {incomplete[:10]}"
+    assert not watchdog, f"DK A booted after a watchdog reset (readout index, boot count): {watchdog[:10]}"
