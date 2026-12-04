@@ -17,8 +17,10 @@ Readout, as the Base does it (Network_Base_nrf54/src/radio.c, nus.c):
   2. connect, log `Status: <radio status>`, subscribe to NUS TX, write "st"
   3. for each DATA / SELF_REPORT / ECO_LOG batch: write its lines, fsync,
      then write the ack {0xAC, flag, count}
-  4. after CONTROL "finished": log `Transfer complete. Disconnecting` and
-     disconnect after 50 ms; with no notification for 10 s disconnect too.
+  4. after CONTROL "finished": log `Transfer complete. Disconnecting. Received
+     contacts: N, self-reports: N, eco sessions: N` (Q1; the counts of this
+     readout) and disconnect after 50 ms; with no notification for 10 s
+     disconnect too.
 
 Unlike the Base, the station reads several beacons at the same time
 (--parallel, S23): with many beacons in range one link cannot keep up.
@@ -76,6 +78,7 @@ FINISH_DISCONNECT_DELAY_S = 0.05  # DSA_FINISH_DISCONNECT_DELAY, Base radio.c
 CONNECT_TIMEOUT_S = 10.0
 RETRY_DELAY_S = 1.0
 POLL_S = 0.2
+TRANSFER_COMPLETE = "Transfer complete. Disconnecting"  # dsa_logger, CONTROL finished
 
 
 @dataclass(frozen=True)
@@ -214,6 +217,16 @@ class BleakLink:
         await self._client.disconnect()
 
 
+def transfer_complete_line(result: ReadoutResult) -> str:
+    """The decoder's `Transfer complete` line with what this readout
+    received since its `Status` line (Q1): each readout documents its own
+    completeness. The contact count can be compared with the `Contact Count`
+    of the readout (it may be a little higher: contacts recorded during the
+    readout are sent too)."""
+    return (f"{TRANSFER_COMPLETE}. Received contacts: {result.contacts}, "
+            f"self-reports: {result.self_reports}, eco sessions: {result.eco_sessions}")
+
+
 async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeout: float = IDLE_TIMEOUT_S,
                       clock: Callable[[], float] = time.monotonic,
                       progress: Optional[Callable[[ReadoutResult], None]] = None) -> ReadoutResult:
@@ -258,6 +271,8 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
             result.rejected += 1  # no ack: the beacon keeps the batch
             continue
         lines = parse_payload(flag, payload, bytes([flag]) + payload)
+        if flag == DSA_NUS_FLAG_CONTROL and lines:
+            lines = (transfer_complete_line(result),)
         if lines:
             write(flag, payload, lines, received_at)
         if flag == DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE:

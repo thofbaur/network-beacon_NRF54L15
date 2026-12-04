@@ -176,7 +176,9 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_parse_advert_rejects_others[...]` | Name `DSZ` or none; manufacturer data missing or 2 bytes | Not a beacon. |
 | `test_b7_dsl_is_accepted` | `DSL` | Accepted (as the Base's name list). |
 | `test_b7_should_read[...]` | Network status 0x03/0x02/0x87/0x70 against level 3 or 1; target ID 48 or 49 | Read only at level ≥ threshold (low nibble only) and matching target. |
-| `test_b7_full_readout_log_lines` | TCV, DATA (3), SELF_REPORT (2), ECO_LOG (1), `finished` | `Status: 32`, TCV lines, 3 contacts, 2 self-reports, 1 eco session, `Transfer complete. Disconnecting`, all with the advertised ID; the station disconnects. |
+| `test_b7_full_readout_log_lines` | TCV, DATA (3), SELF_REPORT (2), ECO_LOG (1), `finished` | `Status: 32`, TCV lines, 3 contacts, 2 self-reports, 1 eco session, `Transfer complete. Disconnecting. Received contacts: 3, self-reports: 2, eco sessions: 1` (Q1), all with the advertised ID; the station disconnects. |
+| `test_b7_transfer_complete_counts_only_this_readout` | Two readouts (5 and 2 contacts) into one log | Q1: each `Transfer complete` line carries the counts of its own readout (5, then 2), not a running total. |
+| `test_b7_transfer_complete_prefix_is_the_decoders_line` | `transfer_complete_line` | Q1: starts with the decoder's `Transfer complete. Disconnecting` and `. `, so readers of the old line find the new one. |
 | `test_b7_acks_match_batches` | as above | Acks `AC 02 03`, `AC 06 02`, `AC 07 01`. |
 | `test_b7_batch_is_on_disk_before_its_ack` | as above | For every ack: the batch's lines were written and synced before it. |
 | `test_b7_status_line_comes_before_start` | as above | `Status` logged before `"st"` is written. |
@@ -196,7 +198,7 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_parallel_limit_is_kept` | 5 beacons, `parallel=2` | At most 2 links open. |
 | `test_b7_parallel_does_not_start_more_than_the_readouts_asked_for` | 4 beacons, `parallel=4`, 2 readouts | 2 links started. |
 | `test_b7_parallel_stop_keeps_unacked_batches_on_the_beacons` | 3 beacons with 200 batches, the station cancelled after 0.3 s (Ctrl+C) | All links closed; no ack before its sync; no `Transfer complete`. |
-| `test_b7_parallel_shared_log_file_has_every_line` | 3 beacons at once into the real `LogOutput` | Every line in the B4 format; per ID 480 contacts, `Status` first, `Transfer complete` last. |
+| `test_b7_parallel_shared_log_file_has_every_line` | 3 beacons at once into the real `LogOutput` | Every line in the B4 format; per ID 480 contacts, `Status` first, `Transfer complete` with `Received contacts: 480` last. |
 | `test_b7_parallel_must_be_positive` | `parallel=0` | `ValueError`. |
 | `test_b7_state_decodes_battery_and_status` | Network status 0x05–0x35, 0x85; radio status 0x00, 0x24, 0x7F | Battery ok / low / very low / critical (eco bit ignored); status names of bits 0–6, `-` for none. |
 | `test_b7_state_readout_is_written_at_once_with_all_columns` | One finished readout (uptime, voltage, 2 self-reports, 1 eco session) | `Last_Beacon_State.log` written at once: two comment lines, the 21-column header (with `param_version`, `deactivated` and the header v2 columns `firmware`, `boot_count`, `reset_cause`, `discarded`, `address`), the row with every value (version 4); no temporary file left. |

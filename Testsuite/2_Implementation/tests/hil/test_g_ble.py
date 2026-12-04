@@ -492,8 +492,13 @@ def test_g16_laptop_station_reads_out_and_drains(hil_beacon, nearby, tmp_path):
     assert all(parsed), f"lines not in the log format: {[l for l, m in zip(lines, parsed) if not m][:3]}"
     assert {m.group(1) for m in parsed} == {str(a)}
     text = [m.group(2) for m in parsed]
-    assert text[0].startswith("Status: ") and text[-1] == "Transfer complete. Disconnecting"
+    assert text[0].startswith("Status: ")
     contacts = [tuple(int(x) for x in c.groups()) for c in map(STATION_CONTACT.match, text) if c]
+    # Q1: the counts in `Transfer complete` are what this readout logged
+    self_reports = sum(t.startswith("Self-report time: ") for t in text)
+    eco = sum(t.startswith("Eco Session ") for t in text)
+    assert text[-1] == (f"Transfer complete. Disconnecting. Received contacts: {len(contacts)}, "
+                        f"self-reports: {self_reports}, eco sessions: {eco}")
     own = nearby.own(contacts)
     problems = synthetic.check_complete(own, N)
     assert not problems, "; ".join(problems)
@@ -737,7 +742,7 @@ def test_g23_station_reads_forced_id_48(lab, nearby, require_force_id, tmp_path)
     contacts = [tuple(int(x) for x in c.groups()) for c in map(STATION_CONTACT.match, text) if c]
     problems = synthetic.check_complete(nearby.own(contacts), N)
     assert not problems, "; ".join(problems)
-    assert text[-1] == "Transfer complete. Disconnecting"
+    assert text[-1].startswith("Transfer complete. Disconnecting. Received contacts: ")
 
 
 class _ReadoutRecorder:
@@ -856,7 +861,7 @@ def test_g25_finished_in_every_station_readout(hil_beacon, nearby, tmp_path):
             text = [m.group(2) for m in map(STATION_LINE.match, log.path.read_text(encoding="utf-8").splitlines())
                     if m]
             result = results[-1] if results else None
-            if not (result and result.finished and text and text[-1] == "Transfer complete. Disconnecting"):
+            if not (result and result.finished and text and text[-1] == station.transfer_complete_line(result)):
                 missing.append((i, result.contacts if result else None))
             contacts = [tuple(int(x) for x in c.groups()) for c in map(STATION_CONTACT.match, text) if c]
             if synthetic.check_complete(nearby.own(contacts), N):

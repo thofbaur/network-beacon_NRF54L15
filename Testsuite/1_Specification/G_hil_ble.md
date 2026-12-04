@@ -174,7 +174,7 @@ hides addresses).
 |---|---|
 | Input | `dsa_station.run_station` (level 1, target DK A, one readout) on the computer's adapter, log into a temporary folder; then a full readout with `ble.readout` |
 | Implementation | `test_g16_laptop_station_reads_out_and_drains` |
-| Expected result | The readout finishes; every log line in the dsa_logger format with DK A's ID; first line `Status: …`, last `Transfer complete. Disconnecting`; all 500 synthetic contacts and 10 self-reports; nothing rejected, nothing unacked; the second readout has no own contacts and no self-reports. |
+| Expected result | The readout finishes; every log line in the dsa_logger format with DK A's ID; first line `Status: …`, last `Transfer complete. Disconnecting. Received contacts: N, self-reports: N, eco sessions: N` with the numbers of contact, self-report and eco lines of this readout (Q1); all 500 synthetic contacts and 10 self-reports; nothing rejected, nothing unacked; the second readout has no own contacts and no self-reports. |
 
 ### G17 – Readout on 1M PHY (Q10)
 
@@ -253,4 +253,4 @@ hides addresses).
 | Input | `beacon_hil` on DK A; 100 × (reset of DK A, wait for the fill line in the RTT log read in the background, one station readout with target DK A, level 1; 1.5 s more of RTT log); DK A's RTT log of every round kept in `<tmp_path>/<nnn>/rtt.txt` |
 | Requirements | DK A, Bluetooth adapter; `--slow` |
 | Implementation | `test_g25_finished_in_every_station_readout` |
-| Expected result | Every readout finished, the log ends with `Transfer complete. Disconnecting`, DK A's 500 synthetic contacts complete; no boot of DK A with reset cause `watchdog` in the readout header (finding 15). Counted only: readouts whose link DK A's 1 s timeout ended (`Central still connected after finished`): Windows keeps the link for a while after the station's disconnect (2026-12-03: 88 and 99 of 100); no data is lost. |
+| Expected result | Every readout finished, the log ends with the station's `Transfer complete` line with the readout's counts (Q1), DK A's 500 synthetic contacts complete; no boot of DK A with reset cause `watchdog` in the readout header (finding 15). Counted only: readouts whose link DK A's 1 s timeout ended (`Central still connected after finished`): Windows keeps the link for a while after the station's disconnect (2026-12-03: 88 and 99 of 100); no data is lost. |

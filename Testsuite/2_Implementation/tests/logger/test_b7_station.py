@@ -175,9 +175,30 @@ def test_b7_full_readout_log_lines(st):
     assert lines == ["Status: 32", "Current Timer: 1234", "Contact Count: 3", "Voltage: 3000",
                      "ID2: 0, Timer: 100, RSSI: -50", "ID2: 1, Timer: 101, RSSI: -50",
                      "ID2: 2, Timer: 102, RSSI: -50", "Self-report time: 7", "Self-report time: 8",
-                     "Eco Session Enter: 1, Leave: 2", "Transfer complete. Disconnecting"]
+                     "Eco Session Enter: 1, Leave: 2",
+                     "Transfer complete. Disconnecting. Received contacts: 3, self-reports: 2, eco sessions: 1"]
     assert {beacon for beacon, _line in out.lines} == {"48"}, "ID1 comes from the advertisement"
     assert link.disconnect_calls == 1, "the station ends the link after finished"
+
+
+def test_b7_transfer_complete_counts_only_this_readout(st):
+    """Q1: the counts in `Transfer complete` are those received since this
+    readout's `Status` line, not a running total of the session."""
+    out = FakeOutput(Events())
+    for contacts in (5, 2):
+        asyncio.run(st.read_beacon(FakeLink(out.events, transfer(contacts)), advert(st), out, idle_timeout=1.0))
+    ends = [line for _i, line in out.lines if line.startswith("Transfer complete")]
+    assert ends == ["Transfer complete. Disconnecting. Received contacts: 5, self-reports: 2, eco sessions: 1",
+                    "Transfer complete. Disconnecting. Received contacts: 2, self-reports: 2, eco sessions: 1"]
+
+
+def test_b7_transfer_complete_prefix_is_the_decoders_line(st):
+    """Q1: the line starts with the decoder's `Transfer complete` line, so a
+    reader that looks for that prefix finds old and new readouts alike."""
+    import dsa_logger
+
+    decoded = dsa_logger.parse_payload(frames.FLAG_CONTROL, frames.finished()[1:], frames.finished())
+    assert st.transfer_complete_line(st.ReadoutResult(1)).startswith(decoded[0] + ". ")
 
 
 def test_b7_acks_match_batches(st):
@@ -211,7 +232,8 @@ def test_b7_empty_data_batch_is_acked_without_lines(st):
     result, out = run_readout(st, link)
     assert result.finished and result.contacts == 0
     assert ("ack", bytes([0xAC, frames.FLAG_DATA, 0])) in link.events.log
-    assert [line for _i, line in out.lines] == ["Status: 32", "Transfer complete. Disconnecting"]
+    assert [line for _i, line in out.lines] == [
+        "Status: 32", "Transfer complete. Disconnecting. Received contacts: 0, self-reports: 0, eco sessions: 0"]
 
 
 @pytest.mark.parametrize("bad", [
@@ -329,7 +351,7 @@ def test_b7_station_reads_beacons_in_turn_and_retries_failed_connects(st, monkey
                                          scanner_factory=FakeScanner, report=messages.append))
     assert [r.beacon_id for r in results] == [1, 2] and all(r.finished for r in results)
     assert any("connection failed" in m for m in messages)
-    assert sum(line == "Transfer complete. Disconnecting" for _i, line in out.lines) == 2
+    assert sum(line.startswith("Transfer complete. Disconnecting") for _i, line in out.lines) == 2
 
 
 
@@ -543,7 +565,8 @@ def test_b7_parallel_shared_log_file_has_every_line(st, tmp_path):
     for beacon_id in ("7", "8", "9"):
         own = [LINE_RE.match(line).group(2) for line in lines if LINE_RE.match(line).group(1) == beacon_id]
         assert sum(x.startswith("ID2:") for x in own) == 10 * 48
-        assert own[0] == "Status: 0" and own[-1] == "Transfer complete. Disconnecting"
+        assert own[0] == "Status: 0"
+        assert own[-1] == "Transfer complete. Disconnecting. Received contacts: 480, self-reports: 0, eco sessions: 0"
     assert lab.max_open == 3
 
 
@@ -565,7 +588,7 @@ def test_b7_log_file_format_and_sync(st, tmp_path):
     lines = out.path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 10
     assert all(LINE_RE.match(line) and LINE_RE.match(line).group(1) == "7" for line in lines)
-    assert lines[0].endswith(",Status: 32") and lines[-1].endswith(",Transfer complete. Disconnecting")
+    assert lines[0].endswith(",Status: 32") and lines[-1].endswith(",Transfer complete. Disconnecting. Received contacts: 2, self-reports: 2, eco sessions: 1")
 
 
 def test_b7_messages_carry_their_arrival_time(st, tmp_path, monkeypatch):
