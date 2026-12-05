@@ -881,3 +881,43 @@ def test_g25_finished_in_every_station_readout(hil_beacon, nearby, tmp_path):
     assert not missing, f"readouts without 'finished' / 'Transfer complete' (index, contacts): {missing[:10]}"
     assert not incomplete, f"readouts with synthetic contacts missing: {incomplete[:10]}"
     assert not watchdog, f"DK A booted after a watchdog reset (readout index, boot count): {watchdog[:10]}"
+
+
+SELF_REPORT_PENDING = 0x80  # RADIO_STATUS_SELF_REPORT_PENDING (S12)
+G26_LEVEL = 3  # the station's default; DK A's 500 contacts are level 2
+
+
+@pytest.mark.ble
+def test_g26_station_reads_pending_self_reports_below_the_level(hil_beacon, nearby, tmp_path):
+    """S12: DK A holds 10 synthetic self-reports and 500 contacts (level 2).
+    It advertises the self-report-pending bit, the station at level 3 reads
+    it anyway; after the readout the bit is clear and the station at level 3
+    no longer reads DK A."""
+    from repo import dsa_station
+
+    a = hil_beacon.boards.dk_a.beacon_id
+    before = ble.find_beacon(a)
+    assert before.radio_status & SELF_REPORT_PENDING, f"radio status 0x{before.radio_status:02X} without bit 7"
+    assert before.network_status & 0x0F < G26_LEVEL, f"level {before.network_status & 0x0F}, expected below 3"
+    station = dsa_station()
+    log = station.LogOutput(tmp_path / "first")
+    log.open()
+    try:
+        results = asyncio.run(station.run_station(log, level=G26_LEVEL, target=a, readouts=1, scan_timeout=60))
+    finally:
+        log.close()
+    assert len(results) == 1 and results[0].finished, f"readout did not finish: {results}"
+    text = [m.group(2) for m in map(STATION_LINE.match, log.path.read_text(encoding="utf-8").splitlines()) if m]
+    assert sum(t.startswith("Self-report time: ") for t in text) == synthetic.HIL_SELF_REPORTS
+    time.sleep(2)
+    after = ble.collect_adverts(a, 5)
+    assert after, "DK A not seen after the readout"
+    assert not after[-1].radio_status & SELF_REPORT_PENDING, (
+        f"radio status 0x{after[-1].radio_status:02X} still has bit 7 after the readout")
+    log = station.LogOutput(tmp_path / "second")
+    log.open()
+    try:
+        again = asyncio.run(station.run_station(log, level=G26_LEVEL, target=a, readouts=1, scan_timeout=15))
+    finally:
+        log.close()
+    assert again == [], f"DK A read again without pending self-reports: {again}"

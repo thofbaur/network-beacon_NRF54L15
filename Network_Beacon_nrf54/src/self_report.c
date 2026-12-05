@@ -12,6 +12,7 @@
 #include "common_include.h"
 #include "device.h"
 #include "led.h"
+#include "radio.h"
 #include "ram_log_ring.h"
 #include "self_report.h"
 #include "self_report_storage.h"
@@ -86,6 +87,32 @@ static void self_report_time_put(uint8_t time[SELF_REPORT_ENTRY_SIZE],
 	time[2] = uptime_s & 0xff;
 }
 
+/* S12: the advertised self-report-pending bit. Set on every stored
+ * report; after an export commit and at init it follows the count of
+ * unread reports (RAM and flash). The count adds two reads that a flush
+ * on the storage work queue could fall between, so it is only used where
+ * no flush runs: at init, and at a commit (no flush while a central is
+ * connected, S20). A count error leaves the bit as it is.
+ */
+static void self_report_set_pending(bool pending)
+{
+	uint8_t previous = device_get_radio_status();
+
+	device_set_radio_status_bit(RADIO_STATUS_SELF_REPORT_PENDING, pending);
+	if (device_get_radio_status() != previous) {
+		radio_schedule_status_update();
+	}
+}
+
+static void self_report_update_pending(void)
+{
+	uint16_t count;
+
+	if (ram_log_ring_get_count(&self_report_ring, &count) == 0) {
+		self_report_set_pending(count > 0);
+	}
+}
+
 static void self_report_store(uint32_t uptime_s)
 {
 	uint8_t entry[SELF_REPORT_ENTRY_SIZE];
@@ -96,6 +123,7 @@ static void self_report_store(uint32_t uptime_s)
 	}
 
 	printk("Stored self report at uptime %u s\n", uptime_s);
+	self_report_set_pending(true);
 	led_signal_self_report();
 }
 
@@ -171,6 +199,7 @@ int self_report_init(void)
 		       err);
 		return err;
 	}
+	self_report_update_pending();
 
 	if (!device_is_ready(self_report_button.port)) {
 		printk("Self-report button GPIO device not ready\n");
@@ -224,7 +253,10 @@ int self_report_export_begin(uint8_t *buffer, uint16_t buffer_len,
 
 int self_report_export_commit(void)
 {
-	return ram_log_ring_export_commit(&self_report_ring);
+	int err = ram_log_ring_export_commit(&self_report_ring);
+
+	self_report_update_pending();
+	return err;
 }
 
 void self_report_set_link_active(bool active)

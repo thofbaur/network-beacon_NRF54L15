@@ -74,6 +74,7 @@ DEFAULT_LEVEL = 3  # Base button 0
 DEFAULT_PARALLEL = 3  # readouts at the same time (S23; bench 2026-11-26: 3 links on one adapter)
 MAX_PARALLEL = 5
 DATA_LEVEL_MASK = 0x0F
+SELF_REPORT_PENDING = 0x80  # RADIO_STATUS_SELF_REPORT_PENDING, shared/common_include.h (S12)
 MANUFACTURER_PAYLOAD_LEN = 3  # at least; a 4th byte is the parameter-set version (Q10)
 IDLE_TIMEOUT_S = 10.0  # NUS_RX_IDLE_TIMEOUT, Base nus.c
 FINISH_DISCONNECT_DELAY_S = 0.05  # DSA_FINISH_DISCONNECT_DELAY, Base radio.c
@@ -106,6 +107,10 @@ class Advert:
     def level(self) -> int:
         return self.network_status & DATA_LEVEL_MASK
 
+    @property
+    def self_report_pending(self) -> bool:
+        return bool(self.radio_status & SELF_REPORT_PENDING)
+
 
 def manufacturer_bytes(manufacturer_data: dict[int, bytes]) -> Optional[bytes]:
     """The beacon puts [id, radio, network] directly into the manufacturer
@@ -127,7 +132,10 @@ def parse_advert(name: Optional[str], manufacturer_data: dict[int, bytes], rssi:
 
 
 def should_read(advert: Advert, level: int, target: Optional[int] = None) -> bool:
-    return advert.level >= level and (target is None or advert.beacon_id == target)
+    """A beacon is read when its data level reaches `level`, or regardless
+    of the level while it holds unread self-reports (S12)."""
+    return ((advert.level >= level or advert.self_report_pending)
+            and (target is None or advert.beacon_id == target))
 
 
 def log_station(output: LogOutput, text: str) -> None:
@@ -435,7 +443,8 @@ STATE_COLUMNS = ("id", "type", "last_readout", "result", "self_reports", "eco_se
                  "firmware", "boot_count", "reset_cause", "discarded", "address")
 # Bits of the advertised radio status byte (shared/common_include.h RADIO_STATUS_*, device.h STORAGE_STATUS_*)
 STATUS_BITS = ((0, "scan error"), (1, "NUS error"), (2, "storage full"), (3, "parameter error"),
-               (4, "storage error"), (5, "motion unavailable"), (6, "motion probe timeout"))
+               (4, "storage error"), (5, "motion unavailable"), (6, "motion probe timeout"),
+               (7, "self-report pending"))
 BATTERY_MASK = 0x70  # BATTERY_LEVEL_MASK, P_SHIFT_STATUS_BATTERY 4
 BATTERY_NAMES = ("ok", "low", "very low", "critical")  # < 2900, < 2750, < 2550 mV
 ADVERT_WRITE_INTERVAL_S = 300.0  # advertisement values reach the file at most every 5 min
@@ -662,7 +671,8 @@ async def run_station(output: LogOutput, level: int = DEFAULT_LEVEL, target: Opt
                 report("No beacon to read out.")
                 break
             busy = f", {len(active) + 1} of {parallel} links" if parallel > 1 else ""
-            report(f"Reading ID {advert.beacon_id} (level {advert.level}, RSSI {advert.rssi} dBm{busy})")
+            pending = ", self-report pending" if advert.self_report_pending else ""
+            report(f"Reading ID {advert.beacon_id} (level {advert.level}{pending}, RSSI {advert.rssi} dBm{busy})")
             active[advert.beacon_id] = asyncio.create_task(readout(advert))
         if active:
             await asyncio.gather(*active.values())

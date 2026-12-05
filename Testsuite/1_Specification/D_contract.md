@@ -78,3 +78,19 @@ encoder against the beacon in D4.
 | `test_d4_defaults_are_the_firmware_defaults` | Kconfig defaults + `dsa.conf` + `dsa_runtime.conf` | Every default and the advertising-interval ranges match. |
 | `test_d4_ranges_are_the_ones_the_beacon_accepts` | `adv_ms_to_units`, `scan_ms_to_units`, booleans, non-zero periods, RSSI | Minimum and maximum are the beacon's limits. |
 | `test_d4_type_letters_are_the_last_letter_of_the_name` | `TYPE_LETTER`; `param_set.c` | A/L/T = last letter; the beacon takes the same letter. |
+
+### D5 – The laptop station reads the advertised status bytes the way the beacon writes them (Release 2.0, S12)
+
+| | |
+|---|---|
+| What is tested | `Network_Logger+BT_PC/dsa_station.py` (status bit names, masks, self-report-pending bit) against the beacon sources. |
+| Inputs | `shared/common_include.h` (`RADIO_STATUS_*`, `DATA_LEVEL_MASK`, `BATTERY_LEVEL_MASK`, `ECO_MODE_MASK`), `Network_Beacon_nrf54/src/device.h` (`STORAGE_STATUS_*`) |
+| Requirements | Python, pytest |
+| Automated | ✅ every commit |
+| Implementation | `2_Implementation/tests/contract/test_d5_advert_status.py` |
+
+| Case | Input | Expected result |
+|---|---|---|
+| `test_d5_status_bit_names_match_the_beacon` | `STATUS_BITS` | Every name at the bit of its firmware define, bits 0–7. |
+| `test_d5_self_report_pending_bit_matches_the_beacon` | `SELF_REPORT_PENDING` | `RADIO_STATUS_SELF_REPORT_PENDING` (0x80). |
+| `test_d5_network_status_masks_match_the_beacon` | `DATA_LEVEL_MASK`, `BATTERY_MASK` | The firmware masks; neither overlaps the eco bit. |

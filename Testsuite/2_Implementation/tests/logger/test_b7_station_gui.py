@@ -200,6 +200,8 @@ def test_b7_state_decodes_battery_and_status(st):
     assert st.status_text(0x24) == "storage full,motion unavailable"
     assert st.status_text(0x7F).split(",") == ["scan error", "NUS error", "storage full", "parameter error",
                                                 "storage error", "motion unavailable", "motion probe timeout"]
+    assert st.status_text(0x80) == "self-report pending"
+    assert st.status_text(0xFF).split(",")[-1] == "self-report pending"
 
 
 def test_b7_state_readout_is_written_at_once_with_all_columns(st, tmp_path):

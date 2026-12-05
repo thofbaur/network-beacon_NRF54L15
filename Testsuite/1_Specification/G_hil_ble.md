@@ -254,3 +254,12 @@ hides addresses).
 | Requirements | DK A, Bluetooth adapter; `--slow` |
 | Implementation | `test_g25_finished_in_every_station_readout` |
 | Expected result | Every readout finished, the log ends with the station's `Transfer complete` line with the readout's counts (Q1), DK A's 500 synthetic contacts complete; no boot of DK A with reset cause `watchdog` in the readout header (finding 15). Counted only: readouts whose link DK A's 1 s timeout ended (`Central still connected after finished`): Windows keeps the link for a while after the station's disconnect (2026-12-03: 88 and 99 of 100); no data is lost. |
+
+### G26 – Station reads a beacon with pending self-reports below its level (S12)
+
+| | |
+|---|---|
+| Input | `beacon_hil` on DK A (500 contacts = level 2, 10 self-reports); advertisement of DK A; `dsa_station.run_station` (level 3, target DK A, one readout); advertisements for 5 s; a second `run_station` (level 3, target DK A, scan 15 s) |
+| Requirements | DK A, Bluetooth adapter |
+| Implementation | `test_g26_station_reads_pending_self_reports_below_the_level` |
+| Expected result | Before: radio status bit 7 set, level below 3. The readout finishes with the 10 self-reports; afterwards bit 7 is clear and the second run reads nothing. |

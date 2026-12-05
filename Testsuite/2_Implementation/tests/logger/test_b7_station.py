@@ -164,6 +164,22 @@ def test_b7_should_read(st, network, level, target, expected):
     assert st.should_read(advert(st, 48, 0, network), level, target) is expected
 
 
+@pytest.mark.parametrize("radio, network, level, target, expected", [
+    (0x80, 0x00, 3, None, True),   # level 0 with a pending self-report (S12)
+    (0xA4, 0x31, 7, None, True),   # other status bits do not hide it
+    (0x7F, 0x00, 3, None, False),  # bits 0-6 are not the pending bit
+    (0x80, 0x00, 3, 49, False),    # the target still applies
+    (0x80, 0x00, 3, 48, True),
+])
+def test_b7_should_read_pending_self_report(st, radio, network, level, target, expected):
+    assert st.should_read(advert(st, 48, radio, network), level, target) is expected
+
+
+def test_b7_parse_advert_pending_self_report(st):
+    assert st.parse_advert("DSA", mfg(48, 0x80, 0x00), -60, "dev").self_report_pending is True
+    assert st.parse_advert("DSA", mfg(48, 0x7F, 0x07), -60, "dev").self_report_pending is False
+
+
 # --- readout ---------------------------------------------------------------
 
 def test_b7_full_readout_log_lines(st):

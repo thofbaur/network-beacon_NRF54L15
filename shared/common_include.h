@@ -156,12 +156,17 @@
  *   Clear if the chip *was* seen alive but bring-up still failed
  *   afterwards (points at the driver probe or trigger setup instead - a
  *   different bug, not a power/timing one). See motion.c.
- * Bits 2-4 are STORAGE_STATUS_* (device.h); bit 7 is reserved.
+ * Bit 7: self-report pending (S12): unread self-reports are stored (RAM or
+ *   flash); the station reads such a beacon regardless of its data level.
+ *   Cleared once a readout has exported and confirmed all of them. 1.x
+ *   firmware always sends 0 here.
+ * Bits 2-4 are STORAGE_STATUS_* (device.h).
  */
 #define RADIO_STATUS_SCAN_ERROR		BIT(0)
 #define RADIO_STATUS_NUS_ERROR		BIT(1)
 #define RADIO_STATUS_MOTION_UNAVAILABLE	BIT(5)
 #define RADIO_STATUS_MOTION_PROBE_TIMEOUT	BIT(6)
+#define RADIO_STATUS_SELF_REPORT_PENDING	BIT(7)
 
 #define BLE_UPDATE_ADV_ERROR		BIT(0)
 #define BLE_UPDATE_SCAN_ERROR		BIT(1)

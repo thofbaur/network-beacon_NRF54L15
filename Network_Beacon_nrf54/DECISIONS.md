@@ -667,3 +667,29 @@ Decision:
   `.config`.
 - Tests: E3 (the test image gets the value), G23 (the laptop station reads
   ID 48), H5 (the DK Base reads ID 48).
+
+## 2026-12-05: Self-Report Pending Bit In The Advertisement (S12)
+
+Context: a beacon is read out only once its data level reaches the
+station's level. A self-report made while few contacts are stored can wait
+for days.
+
+Decision:
+
+- Bit 7 of the advertised radio status byte (`RADIO_STATUS_SELF_REPORT_PENDING`,
+  reserved until now; firmware 1.x sends 0) is set while unread
+  self-reports are stored, in RAM or flash. The network status byte has no
+  free bit (level, battery, eco).
+- `self_report.c` sets it on every stored report and after an export
+  commit and at init sets it from the count of unread reports (a partial
+  commit leaves it set; reports kept across a reboot set it before the
+  first advertisement). The count adds the flash and the RAM count; a flush
+  between the two reads could hide reports, so the count is used only where
+  no flush runs (init; a commit, while the link blocks flushes, S20).
+- The station reads a beacon with the bit regardless of `--level`;
+  `--target` and the other filters still apply. The bit clears after the
+  confirmed export, so a beacon is read once per self-report.
+- Tests: C4 (set, partial and full export, init from flash), D5 (station
+  bits and masks against the firmware), B7 (`should_read`, status names),
+  G26 (the station at level 3 reads DK A at level 2, bit clear afterwards,
+  no second readout).

@@ -198,6 +198,9 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | `c4_self_reports_flush_to_flash_and_export_in_order` | Append t = 0…299 (work run after each); export all | 300 reports, values 0…299 in order; count 0. |
 | `c4_report_during_full_export_is_not_signalled` | Append 256; export; press 3040 ms | No LED signal. |
 | `c4_self_report_storage_full_is_signalled` | Append 712 (work run after each) | Storage-full bit set (finding 3). |
+| `c4_self_report_sets_pending_bit_until_exported` | Long press; export begin + abort; export begin + commit | Radio status bit 7 set after the report (one status update), still set after the abort, clear after the commit (S12). |
+| `c4_partial_export_keeps_pending_bit` | 300 reports (work run after each); one batch exported and committed; then the rest | Bit 7 set after the partial commit, clear once all are exported. |
+| `c4_self_reports_in_flash_set_pending_bit_at_init` | One flush batch (64) in the store before `self_report_init()` | Bit 7 clear before init, set after it; count 64 (reports kept across a reboot). |
 | `c4_self_report_storage_init_failure_is_reported` | Flash page info `-EIO`; `self_report_init()` | `-EIO`; init fault. |
 | `c4_button_gpio_failure_keeps_storage_usable` | GPIO configure error on pin 20; init; append 5 | Init 0; 1 report. |
 | `c4_eco_session_records_enter_and_leave_uptime` | Enter at 100 s; leave at 160.5 s | 1 entry (100, 160). |

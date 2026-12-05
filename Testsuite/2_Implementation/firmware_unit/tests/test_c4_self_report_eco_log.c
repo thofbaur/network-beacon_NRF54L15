@@ -9,6 +9,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/byteorder.h>
 
+#include "common_include.h"
 #include "device.h"
 #include "eco_log.h"
 #include "eco_log_storage.h"
@@ -191,6 +192,72 @@ MT_TEST(c4_self_report_storage_full_is_signalled)
 		      SELF_REPORT_STORAGE_BLOCK_COUNT * 64 + CONFIG_DSA_SELF_REPORT_RING_COUNT + 200);
 }
 
+MT_TEST(c4_self_report_sets_pending_bit_until_exported)
+{
+	uint8_t buf[30];
+	uint16_t written;
+	uint32_t updates;
+
+	MT_ASSERT_EQ(0, self_report_init());
+	MT_ASSERT(!(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING));
+	updates = fake_peers.radio_status_updates;
+	press();
+	shim_advance_ms(DEBOUNCE_MS + LONG_PRESS_MS);
+	MT_ASSERT(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING);
+	MT_ASSERT_EQ(updates + 1, fake_peers.radio_status_updates);
+	MT_ASSERT_EQ(0, self_report_export_begin(buf, sizeof(buf), &written));
+	self_report_export_abort();
+	MT_ASSERT(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING);
+	MT_ASSERT_EQ(0, self_report_export_begin(buf, sizeof(buf), &written));
+	MT_ASSERT_EQ(3, written);
+	MT_ASSERT_EQ(0, self_report_export_commit());
+	MT_ASSERT(!(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING));
+	MT_ASSERT_EQ(updates + 2, fake_peers.radio_status_updates);
+}
+
+MT_TEST(c4_partial_export_keeps_pending_bit)
+{
+	uint8_t buf[240];
+	uint16_t written;
+
+	MT_ASSERT_EQ(0, self_report_init());
+	for (uint32_t i = 0; i < 300; i++) {
+		self_report_development_validation_append(i);
+		shim_run_ready_work();
+	}
+	MT_ASSERT_EQ(0, self_report_export_begin(buf, sizeof(buf), &written));
+	MT_ASSERT(written > 0);
+	MT_ASSERT_EQ(0, self_report_export_commit());
+	MT_ASSERT(self_reports() > 0);
+	MT_ASSERT(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING);
+	for (;;) {
+		MT_ASSERT_EQ(0, self_report_export_begin(buf, sizeof(buf), &written));
+		if (written == 0) {
+			break;
+		}
+		MT_ASSERT_EQ(0, self_report_export_commit());
+		shim_run_ready_work();
+	}
+	MT_ASSERT_EQ(0, self_reports());
+	MT_ASSERT(!(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING));
+}
+
+/* Reports kept in flash from before a reboot: the bit is set at init,
+ * before the first advertisement. A case runs in its own process, so the
+ * store is filled before self_report_init() instead of across a reboot.
+ */
+MT_TEST(c4_self_reports_in_flash_set_pending_bit_at_init)
+{
+	uint8_t reports[CONFIG_DSA_SELF_REPORT_FLUSH_BATCH * SELF_REPORT_ENTRY_SIZE] = { 0 };
+
+	/* The store takes whole flush batches only. */
+	MT_ASSERT_EQ(0, self_report_storage_append(reports, CONFIG_DSA_SELF_REPORT_FLUSH_BATCH));
+	MT_ASSERT(!(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING));
+	MT_ASSERT_EQ(0, self_report_init());
+	MT_ASSERT_EQ(CONFIG_DSA_SELF_REPORT_FLUSH_BATCH, self_reports());
+	MT_ASSERT(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING);
+}
+
 MT_TEST(c4_self_report_storage_init_failure_is_reported)
 {
 	shim_flash_set_page_info_error(-EIO);
@@ -345,6 +412,9 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c4_self_reports_flush_to_flash_and_export_in_order),
 	MT_CASE(c4_report_during_full_export_is_not_signalled),
 	MT_CASE(c4_self_report_storage_full_is_signalled),
+	MT_CASE(c4_self_report_sets_pending_bit_until_exported),
+	MT_CASE(c4_partial_export_keeps_pending_bit),
+	MT_CASE(c4_self_reports_in_flash_set_pending_bit_at_init),
 	MT_CASE(c4_self_report_storage_init_failure_is_reported),
 	MT_CASE(c4_button_gpio_failure_keeps_storage_usable),
 	MT_CASE(c4_eco_session_records_enter_and_leave_uptime),
