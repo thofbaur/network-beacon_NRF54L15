@@ -391,10 +391,10 @@ function renderRange() {
     || `<tr><td colspan="${cols.length}" class="empty">No beacon heard in the last 30 s.</td></tr>`;
 }
 
-const STATE_NUM = new Set(["id", "self_reports", "eco_sessions", "voltage_mv", "uptime_s", "rssi", "level",
+const STATE_NUM = new Set(["id", "self_reports", "self_report_cancels", "eco_sessions", "voltage_mv", "uptime_s", "rssi", "level",
   "boot_count", "discarded"]);
 const STATE_LABEL = {id: "ID", type: "Type", last_readout: "Last readout", result: "Result", self_reports: "Self-reports",
-  eco_sessions: "Eco sessions", voltage_mv: "Voltage mV", battery: "Battery", status_byte: "Status byte", status: "Status",
+  self_report_cancels: "Cancelled", eco_sessions: "Eco sessions", voltage_mv: "Voltage mV", battery: "Battery", status_byte: "Status byte", status: "Status",
   uptime_s: "Uptime", last_seen: "Last seen", rssi: "RSSI", level: "Level", deactivated: "Deactivated",
   firmware: "Firmware", boot_count: "Boots", reset_cause: "Last reset", discarded: "Discarded", address: "Address"};
 // Header v2 (S6): a reset other than power-on or pin, and lost contacts, are warnings.

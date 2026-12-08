@@ -20,6 +20,11 @@ void led_signal_self_report(void)
 	fake_peers.led_self_report_signals++;
 }
 
+void led_signal_self_report_cancel(void)
+{
+	fake_peers.led_self_report_cancel_signals++;
+}
+
 void led_command_begin(void)
 {
 	fake_peers.led_begin++;

@@ -34,6 +34,7 @@ struct fake_peers {
 	int led_suspend_calls;
 	int led_resume_calls;
 	int led_self_report_signals;
+	int led_self_report_cancel_signals;
 	int led_begin;
 	int led_commit;
 	struct fake_command led_cmds[FAKE_MAX_CALLS];

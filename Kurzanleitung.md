@@ -37,3 +37,8 @@ Kombitest:
 # Beacon state after a readout (Release 2.0)
 - Tab *Beacon states* of the station shows for each tag its firmware, the number of boots, the last reset (a *watchdog* reset is marked red: the tag hung and restarted itself) and the contacts it had to discard because its storage was full (marked red if not 0).
 - The tags restart themselves about 1 minute after a hang (watchdog); contacts not yet written to flash are lost then, the rest stays.
+
+# Self-report and cancel (Release 2.0)
+- Hold the button for 3 s: the tag stores a self-report and lights its LED for 2 s.
+- For the next 30 s a second 3 s press stores nothing. Pressed by mistake? Push the button 3 times within 2 s during these 30 s: the tag blinks 3 times and stores a cancel record, read out together with the self-reports (`Self-report cancelled: <time of the report>` in the log). After the cancel a new self-report can be made at once.
+- A tag with unread self-reports or cancels is read out at the next readout, even below the station's level.

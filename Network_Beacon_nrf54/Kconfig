@@ -75,6 +75,18 @@ config DSA_DEV_WATCHDOG_HANG_TRIGGER
 	  work queue for good, so the watchdog must reset the beacon. Keep
 	  this disabled for production firmware (E3 checks it).
 
+config DSA_DEV_SELF_REPORT_SCRIPT
+	bool "Play a self-report button script at boot (test only)"
+	depends on DSA_DEV_VALIDATION
+	help
+	  Test only (Testsuite G27, Release 2.0 Q13): feeds debounced button
+	  events into the self-report state machine after boot, since the
+	  button cannot be pressed from the PC: a report, a long press in
+	  the cancel window (ignored), three pushes (cancel), three pushes
+	  outside a window (nothing), a second report. Ends with the line
+	  "Self-report script done". Depends on the development options,
+	  so a release build has no such symbol (E3 checks it).
+
 config DSA_DEV_FORCE_ID
 	int "Forced device ID (test only, 0 = off)"
 	depends on DSA_DEV_VALIDATION
@@ -136,6 +148,14 @@ config DSA_SELF_REPORT_LED_ON_MS
 	int "Self-report LED on-time in milliseconds"
 	default 2000
 	range 1 60000
+
+config DSA_SELF_REPORT_CANCEL_BLINK_MS
+	int "On- and off-time of the three cancel blinks in milliseconds"
+	default 200
+	range 20 2000
+	help
+	  Q13: a cancelled self report is confirmed by three short blinks of
+	  the self-report LED.
 
 config DSA_DEFAULT_FIREWORK_ACTIVE
 	bool "Enable the firework LED effect by default"
@@ -384,6 +404,27 @@ config DSA_SELF_REPORT_LONG_PRESS_MS
 	default 3000
 	range 100 60000
 
+config DSA_SELF_REPORT_CANCEL_WINDOW_S
+	int "Cancel window after a self report, in seconds"
+	default 30
+	range 1 3600
+	help
+	  Q13: a self report made with the button opens this window. Inside
+	  it a long press makes no new report, and
+	  DSA_SELF_REPORT_CANCEL_PRESSES pushes within
+	  DSA_SELF_REPORT_CANCEL_SPAN_MS store a cancel record for the
+	  report and close the window.
+
+config DSA_SELF_REPORT_CANCEL_PRESSES
+	int "Pushes that cancel a self report"
+	default 3
+	range 2 10
+
+config DSA_SELF_REPORT_CANCEL_SPAN_MS
+	int "Time within which the cancel pushes must fall, in milliseconds"
+	default 2000
+	range 200 10000
+
 config DSA_SELF_REPORT_RING_COUNT
 	int "Self-report entries held in RAM"
 	default 256
@@ -404,8 +445,8 @@ config DSA_SELF_REPORT_FLASH_SIZE_BYTES
 	default 0x2000
 	help
 	  Size of the fixed flash partition reserved for self reports, a
-	  ring of slots of one block each (S22: 34 slots of 64 reports in
-	  0x2000).
+	  ring of slots of one block each (S22, Q13: 4-byte entries, slots
+	  of 64 entries in 0x2000).
 
 config DSA_SELF_REPORT_FLUSH_BATCH
 	int "Reports written per flash block"

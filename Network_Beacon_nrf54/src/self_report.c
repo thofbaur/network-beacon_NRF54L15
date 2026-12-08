@@ -25,6 +25,8 @@
 BUILD_ASSERT(DT_NODE_HAS_STATUS(SELF_REPORT_BUTTON_NODE, okay),
 	     "Board must provide button0");
 
+BUILD_ASSERT(CONFIG_DSA_SELF_REPORT_CANCEL_PRESSES >= 2,
+	     "A cancel needs at least two pushes");
 BUILD_ASSERT(CONFIG_DSA_SELF_REPORT_RING_COUNT > 0,
 	     "Self-report ring buffer must have at least one entry");
 BUILD_ASSERT(CONFIG_DSA_SELF_REPORT_FLUSH_BATCH <=
@@ -79,12 +81,16 @@ static struct ram_log_ring self_report_ring = {
 	.flush_buffer = self_report_flush_buffer,
 };
 
-static void self_report_time_put(uint8_t time[SELF_REPORT_ENTRY_SIZE],
-				 uint32_t uptime_s)
+/* Entry (Q13): [kind][24-bit uptime, big endian], SELF_REPORT_V2_* in
+ * common_include.h. A cancel carries the time of the report it cancels.
+ */
+static void self_report_entry_put(uint8_t entry[SELF_REPORT_ENTRY_SIZE],
+				  uint8_t kind, uint32_t uptime_s)
 {
-	time[0] = (uptime_s >> 16) & 0xff;
-	time[1] = (uptime_s >> 8) & 0xff;
-	time[2] = uptime_s & 0xff;
+	entry[SELF_REPORT_V2_POS_KIND] = kind;
+	entry[SELF_REPORT_V2_POS_TIME] = (uptime_s >> 16) & 0xff;
+	entry[SELF_REPORT_V2_POS_TIME + 1] = (uptime_s >> 8) & 0xff;
+	entry[SELF_REPORT_V2_POS_TIME + 2] = uptime_s & 0xff;
 }
 
 /* S12: the advertised self-report-pending bit. Set on every stored
@@ -113,18 +119,95 @@ static void self_report_update_pending(void)
 	}
 }
 
-static void self_report_store(uint32_t uptime_s)
+static bool self_report_store(uint32_t uptime_s)
 {
 	uint8_t entry[SELF_REPORT_ENTRY_SIZE];
 
-	self_report_time_put(entry, uptime_s);
+	self_report_entry_put(entry, SELF_REPORT_KIND_REPORT, uptime_s);
 	if (!ram_log_ring_push(&self_report_ring, entry)) {
-		return;
+		return false;
 	}
 
 	printk("Stored self report at uptime %u s\n", uptime_s);
 	self_report_set_pending(true);
 	led_signal_self_report();
+	return true;
+}
+
+/* Cancel window (Q13). A report made with the button opens it; inside it a
+ * long press is ignored and CANCEL_PRESSES pushes within CANCEL_SPAN_MS
+ * store a cancel record for that report and close it. All button events
+ * run on the system work queue, so the state needs no lock.
+ */
+static bool window_open;
+static int64_t window_end_ms;
+static uint32_t window_report_s;
+static int64_t push_ms[CONFIG_DSA_SELF_REPORT_CANCEL_PRESSES];
+static uint8_t push_count;
+
+static bool self_report_window_active(int64_t now_ms)
+{
+	if (window_open && now_ms >= window_end_ms) {
+		window_open = false;
+		printk("Self-report cancel window closed\n");
+	}
+	return window_open;
+}
+
+static void self_report_cancel(void)
+{
+	uint8_t entry[SELF_REPORT_ENTRY_SIZE];
+
+	self_report_entry_put(entry, SELF_REPORT_KIND_CANCEL, window_report_s);
+	if (!ram_log_ring_push(&self_report_ring, entry)) {
+		/* Ring pinned by an export: the window stays open, the
+		 * participant can repeat the sequence.
+		 */
+		printk("Self-report cancel not stored (ring busy)\n");
+		push_count = 0;
+		return;
+	}
+
+	window_open = false;
+	printk("Cancelled self report of uptime %u s\n", window_report_s);
+	self_report_set_pending(true);
+	led_signal_self_report_cancel();
+}
+
+static void self_report_on_long_press(void)
+{
+	uint32_t uptime_s = (uint32_t)k_uptime_seconds();
+
+	if (self_report_window_active(k_uptime_get())) {
+		printk("Self report ignored: cancel window open\n");
+		return;
+	}
+	if (self_report_store(uptime_s)) {
+		window_open = true;
+		window_end_ms = k_uptime_get() +
+				(int64_t)CONFIG_DSA_SELF_REPORT_CANCEL_WINDOW_S * 1000;
+		window_report_s = uptime_s;
+		push_count = 0;
+	}
+}
+
+static void self_report_on_push(void)
+{
+	int64_t now_ms = k_uptime_get();
+
+	if (!self_report_window_active(now_ms)) {
+		return;
+	}
+	if (push_count == CONFIG_DSA_SELF_REPORT_CANCEL_PRESSES) {
+		memmove(&push_ms[0], &push_ms[1],
+			sizeof(push_ms[0]) * (CONFIG_DSA_SELF_REPORT_CANCEL_PRESSES - 1));
+		push_count--;
+	}
+	push_ms[push_count++] = now_ms;
+	if (push_count == CONFIG_DSA_SELF_REPORT_CANCEL_PRESSES &&
+	    now_ms - push_ms[0] <= CONFIG_DSA_SELF_REPORT_CANCEL_SPAN_MS) {
+		self_report_cancel();
+	}
 }
 
 static bool self_report_button_is_pressed(void)
@@ -152,7 +235,7 @@ static void long_press_handler(struct k_work *work)
 		return;
 	}
 
-	self_report_store((uint32_t)k_uptime_seconds());
+	self_report_on_long_press();
 }
 
 static void debounce_handler(struct k_work *work)
@@ -168,12 +251,68 @@ static void debounce_handler(struct k_work *work)
 
 	button_pressed = pressed;
 	if (pressed) {
+		self_report_on_push();
 		k_work_reschedule(&long_press_work,
 				  K_MSEC(CONFIG_DSA_SELF_REPORT_LONG_PRESS_MS));
 	} else {
 		k_work_cancel_delayable(&long_press_work);
 	}
 }
+
+#if defined(CONFIG_DSA_DEV_SELF_REPORT_SCRIPT)
+/* Test only (G27, Q13): debounced button events played after boot, on the
+ * system work queue like the real ones.
+ */
+enum self_report_script_event {
+	SCRIPT_LONG_PRESS,
+	SCRIPT_PUSH,
+	SCRIPT_DONE,
+};
+
+struct self_report_script_step {
+	uint16_t delay_ms;
+	uint8_t event;
+};
+
+static const struct self_report_script_step self_report_script[] = {
+	{ 2000, SCRIPT_LONG_PRESS },	/* report 1, window opens */
+	{ 1000, SCRIPT_LONG_PRESS },	/* in the window: ignored */
+	{ 1000, SCRIPT_PUSH },		/* three pushes in 0.8 s: cancel */
+	{ 400, SCRIPT_PUSH },
+	{ 400, SCRIPT_PUSH },
+	{ 1000, SCRIPT_PUSH },		/* window closed: nothing */
+	{ 400, SCRIPT_PUSH },
+	{ 400, SCRIPT_PUSH },
+	{ 1000, SCRIPT_LONG_PRESS },	/* report 2 */
+	{ 0, SCRIPT_DONE },
+};
+
+static void self_report_script_handler(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(self_report_script_work, self_report_script_handler);
+static size_t self_report_script_index;
+
+static void self_report_script_handler(struct k_work *work)
+{
+	const struct self_report_script_step *step;
+
+	ARG_UNUSED(work);
+
+	step = &self_report_script[self_report_script_index++];
+	switch (step->event) {
+	case SCRIPT_LONG_PRESS:
+		self_report_on_long_press();
+		break;
+	case SCRIPT_PUSH:
+		self_report_on_push();
+		break;
+	default:
+		printk("Self-report script done\n");
+		return;
+	}
+	k_work_reschedule(&self_report_script_work,
+			  K_MSEC(self_report_script[self_report_script_index].delay_ms));
+}
+#endif
 
 static void self_report_button_handler(const struct device *port,
 				       struct gpio_callback *cb,
@@ -200,6 +339,11 @@ int self_report_init(void)
 		return err;
 	}
 	self_report_update_pending();
+#if defined(CONFIG_DSA_DEV_SELF_REPORT_SCRIPT)
+	printk("Self-report script starts\n");
+	k_work_reschedule(&self_report_script_work,
+			  K_MSEC(self_report_script[0].delay_ms));
+#endif
 
 	if (!device_is_ready(self_report_button.port)) {
 		printk("Self-report button GPIO device not ready\n");
@@ -282,6 +426,6 @@ int self_report_get_count(uint16_t *count)
 #if defined(CONFIG_DSA_DEV_SYNTHETIC_SELF_REPORTS)
 void self_report_development_validation_append(uint32_t uptime_s)
 {
-	self_report_store(uptime_s);
+	(void)self_report_store(uptime_s);
 }
 #endif

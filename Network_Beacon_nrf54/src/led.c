@@ -213,10 +213,27 @@ static void led_blink_handler(struct k_work *work)
 	}
 }
 
+/* Q13 cancel confirmation: 3 blinks = 6 phases, on in the even ones.
+ * Shares the self-report LED and work item with the report signal; a
+ * cancel can follow a report while its LED is still on.
+ */
+#define SELF_REPORT_CANCEL_PHASES 6U
+static uint8_t self_report_cancel_phase;
+
 static void led_self_report_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
 
+	if (self_report_cancel_phase > 0U &&
+	    self_report_cancel_phase < SELF_REPORT_CANCEL_PHASES) {
+		self_report_led_set((self_report_cancel_phase % 2U) == 0U);
+		self_report_cancel_phase++;
+		k_work_reschedule(&led_self_report_work,
+				  K_MSEC(CONFIG_DSA_SELF_REPORT_CANCEL_BLINK_MS));
+		return;
+	}
+
+	self_report_cancel_phase = 0U;
 	self_report_led_set(false);
 }
 
@@ -381,9 +398,26 @@ void led_signal_self_report(void)
 		return;
 	}
 
+	self_report_cancel_phase = 0U;
 	if (!self_report_led_set(true)) {
 		k_work_reschedule(&led_self_report_work,
 				  K_MSEC(CONFIG_DSA_SELF_REPORT_LED_ON_MS));
+	}
+}
+
+void led_signal_self_report_cancel(void)
+{
+	if (!self_report_led_ready) {
+		return;
+	}
+
+	k_work_cancel_delayable(&led_self_report_work);
+	self_report_cancel_phase = 1U;
+	if (!self_report_led_set(true)) {
+		k_work_reschedule(&led_self_report_work,
+				  K_MSEC(CONFIG_DSA_SELF_REPORT_CANCEL_BLINK_MS));
+	} else {
+		self_report_cancel_phase = 0U;
 	}
 }
 

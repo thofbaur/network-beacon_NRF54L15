@@ -80,8 +80,9 @@ MT_TEST(c4_long_press_records_one_self_report)
 	MT_ASSERT_EQ(1, self_reports());
 	MT_ASSERT_EQ(1, fake_peers.led_self_report_signals);
 	MT_ASSERT_EQ(0, self_report_export_begin(buf, sizeof(buf), &written));
-	MT_ASSERT_EQ(3, written);
-	MT_ASSERT_EQ((100000 + DEBOUNCE_MS + LONG_PRESS_MS) / 1000, sys_get_be24(buf));
+	MT_ASSERT_EQ(4, written);
+	MT_ASSERT_EQ(SELF_REPORT_KIND_REPORT, buf[0]);
+	MT_ASSERT_EQ((100000 + DEBOUNCE_MS + LONG_PRESS_MS) / 1000, sys_get_be24(&buf[1]));
 }
 
 MT_TEST(c4_short_press_records_nothing)
@@ -126,13 +127,13 @@ MT_TEST(c4_button_held_at_boot_records_after_long_press)
 
 MT_TEST(c4_self_report_time_is_low_24_bits)
 {
-	uint8_t buf[3];
+	uint8_t buf[4];
 	uint16_t written;
 
 	MT_ASSERT_EQ(0, self_report_init());
 	self_report_development_validation_append(0x01000010U);
 	MT_ASSERT_EQ(0, self_report_export_begin(buf, sizeof(buf), &written));
-	MT_ASSERT_EQ(0x10, sys_get_be24(buf));
+	MT_ASSERT_EQ(0x10, sys_get_be24(&buf[1]));
 }
 
 MT_TEST(c4_self_reports_flush_to_flash_and_export_in_order)
@@ -152,8 +153,9 @@ MT_TEST(c4_self_reports_flush_to_flash_and_export_in_order)
 		if (written == 0) {
 			break;
 		}
-		for (uint16_t off = 0; off < written; off += 3) {
-			MT_ASSERT_EQ(next, sys_get_be24(&buf[off]));
+		for (uint16_t off = 0; off < written; off += SELF_REPORT_ENTRY_SIZE) {
+			MT_ASSERT_EQ(SELF_REPORT_KIND_REPORT, buf[off]);
+			MT_ASSERT_EQ(next, sys_get_be24(&buf[off + 1]));
 			next++;
 		}
 		MT_ASSERT_EQ(0, self_report_export_commit());
@@ -165,7 +167,7 @@ MT_TEST(c4_self_reports_flush_to_flash_and_export_in_order)
 
 MT_TEST(c4_report_during_full_export_is_not_signalled)
 {
-	uint8_t buf[3];
+	uint8_t buf[4];
 	uint16_t written;
 
 	MT_ASSERT_EQ(0, self_report_init());
@@ -209,7 +211,7 @@ MT_TEST(c4_self_report_sets_pending_bit_until_exported)
 	self_report_export_abort();
 	MT_ASSERT(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING);
 	MT_ASSERT_EQ(0, self_report_export_begin(buf, sizeof(buf), &written));
-	MT_ASSERT_EQ(3, written);
+	MT_ASSERT_EQ(4, written);
 	MT_ASSERT_EQ(0, self_report_export_commit());
 	MT_ASSERT(!(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING));
 	MT_ASSERT_EQ(updates + 2, fake_peers.radio_status_updates);
@@ -255,6 +257,206 @@ MT_TEST(c4_self_reports_in_flash_set_pending_bit_at_init)
 	MT_ASSERT(!(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING));
 	MT_ASSERT_EQ(0, self_report_init());
 	MT_ASSERT_EQ(CONFIG_DSA_SELF_REPORT_FLUSH_BATCH, self_reports());
+	MT_ASSERT(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING);
+}
+
+/* ---- cancel window (Q13) ----------------------------------------------- */
+
+#define WINDOW_MS (CONFIG_DSA_SELF_REPORT_CANCEL_WINDOW_S * 1000)
+#define SPAN_MS CONFIG_DSA_SELF_REPORT_CANCEL_SPAN_MS
+
+struct sr_entry {
+	uint8_t kind;
+	uint32_t time;
+};
+
+/* A 3 s press; returns the uptime (s) a report made by it carries. */
+static uint32_t long_press(void)
+{
+	uint32_t at;
+
+	press();
+	shim_advance_ms(DEBOUNCE_MS + LONG_PRESS_MS);
+	at = (uint32_t)k_uptime_seconds();
+	release();
+	shim_advance_ms(DEBOUNCE_MS + 10);
+	return at;
+}
+
+/* A short push: about 200 ms from press to the next possible press. */
+static void push(void)
+{
+	press();
+	shim_advance_ms(DEBOUNCE_MS + 60);
+	release();
+	shim_advance_ms(DEBOUNCE_MS + 60);
+}
+
+/* Every stored entry, without taking it out of the store. */
+static int entries(struct sr_entry *out, int max)
+{
+	uint8_t buf[60 * SELF_REPORT_ENTRY_SIZE];
+	uint16_t written = 0;
+	int n = 0;
+
+	MT_ASSERT_EQ(0, self_report_export_begin(buf, sizeof(buf), &written));
+	for (uint16_t off = 0; off < written && n < max; off += SELF_REPORT_ENTRY_SIZE) {
+		out[n].kind = buf[off];
+		out[n].time = sys_get_be24(&buf[off + 1]);
+		n++;
+	}
+	self_report_export_abort();
+	return n;
+}
+
+MT_TEST(c4_three_pushes_in_the_window_cancel_the_report)
+{
+	struct sr_entry e[8];
+	uint32_t at;
+
+	MT_ASSERT_EQ(0, self_report_init());
+	shim_advance_ms(100000);
+	at = long_press();
+	shim_advance_ms(2000);
+	push();
+	push();
+	push();
+	MT_ASSERT_EQ(2, entries(e, 8));
+	MT_ASSERT_EQ(SELF_REPORT_KIND_REPORT, e[0].kind);
+	MT_ASSERT_EQ(at, e[0].time);
+	MT_ASSERT_EQ(SELF_REPORT_KIND_CANCEL, e[1].kind);
+	MT_ASSERT_EQ(at, e[1].time);
+	MT_ASSERT_EQ(1, fake_peers.led_self_report_signals);
+	MT_ASSERT_EQ(1, fake_peers.led_self_report_cancel_signals);
+	/* The window closed with the cancel: a new report at once, and more
+	 * pushes do not cancel twice.
+	 */
+	push();
+	push();
+	push();
+	MT_ASSERT_EQ(2, entries(e, 8));
+	at = long_press();
+	MT_ASSERT_EQ(3, entries(e, 8));
+	MT_ASSERT_EQ(SELF_REPORT_KIND_REPORT, e[2].kind);
+	MT_ASSERT_EQ(at, e[2].time);
+}
+
+MT_TEST(c4_pushes_spread_over_more_than_the_span_do_not_cancel)
+{
+	struct sr_entry e[8];
+
+	MT_ASSERT_EQ(0, self_report_init());
+	(void)long_press();
+	/* Pushes 1.1 s apart: any three span 2.2 s. */
+	for (int i = 0; i < 4; i++) {
+		push();
+		shim_advance_ms(1100 - 200);
+	}
+	MT_ASSERT_EQ(1, entries(e, 8));
+	MT_ASSERT_EQ(0, fake_peers.led_self_report_cancel_signals);
+	/* The last of them and two quick ones: within 2 s, cancel. */
+	push();
+	push();
+	MT_ASSERT_EQ(2, entries(e, 8));
+	MT_ASSERT_EQ(SELF_REPORT_KIND_CANCEL, e[1].kind);
+}
+
+MT_TEST(c4_pushes_after_the_window_do_nothing)
+{
+	struct sr_entry e[8];
+
+	MT_ASSERT_EQ(0, self_report_init());
+	(void)long_press();
+	shim_advance_ms(WINDOW_MS);
+	push();
+	push();
+	push();
+	MT_ASSERT_EQ(1, entries(e, 8));
+	MT_ASSERT_EQ(SELF_REPORT_KIND_REPORT, e[0].kind);
+	MT_ASSERT_EQ(0, fake_peers.led_self_report_cancel_signals);
+}
+
+MT_TEST(c4_long_press_in_the_window_is_ignored)
+{
+	struct sr_entry e[8];
+	uint32_t at;
+
+	MT_ASSERT_EQ(0, self_report_init());
+	(void)long_press();
+	shim_advance_ms(5000);
+	(void)long_press();
+	MT_ASSERT_EQ(1, entries(e, 8));
+	MT_ASSERT_EQ(1, fake_peers.led_self_report_signals);
+	shim_advance_ms(WINDOW_MS);
+	at = long_press();
+	MT_ASSERT_EQ(2, entries(e, 8));
+	MT_ASSERT_EQ(at, e[1].time);
+	MT_ASSERT_EQ(2, fake_peers.led_self_report_signals);
+}
+
+MT_TEST(c4_pushes_without_a_report_do_nothing)
+{
+	struct sr_entry e[8];
+
+	MT_ASSERT_EQ(0, self_report_init());
+	push();
+	push();
+	push();
+	MT_ASSERT_EQ(0, entries(e, 8));
+	/* They opened no window either: a long press reports. */
+	(void)long_press();
+	MT_ASSERT_EQ(1, entries(e, 8));
+}
+
+MT_TEST(c4_the_reporting_press_is_not_a_push)
+{
+	struct sr_entry e[8];
+
+	MT_ASSERT_EQ(0, self_report_init());
+	(void)long_press();
+	push();
+	push();
+	MT_ASSERT_EQ(1, entries(e, 8));
+	MT_ASSERT_EQ(0, fake_peers.led_self_report_cancel_signals);
+}
+
+MT_TEST(c4_synthetic_report_opens_no_window)
+{
+	struct sr_entry e[8];
+
+	MT_ASSERT_EQ(0, self_report_init());
+	self_report_development_validation_append(50);
+	push();
+	push();
+	push();
+	MT_ASSERT_EQ(1, entries(e, 8));
+	(void)long_press();
+	MT_ASSERT_EQ(2, entries(e, 8));
+}
+
+/* A readout during the window takes the report; the cancel follows it in
+ * the next readout with the report's time and sets the S12 bit again.
+ */
+MT_TEST(c4_cancel_after_the_report_was_read_out)
+{
+	uint8_t buf[60];
+	uint16_t written;
+	struct sr_entry e[8];
+	uint32_t at;
+
+	MT_ASSERT_EQ(0, self_report_init());
+	shim_advance_ms(7000);
+	at = long_press();
+	MT_ASSERT_EQ(0, self_report_export_begin(buf, sizeof(buf), &written));
+	MT_ASSERT_EQ(SELF_REPORT_ENTRY_SIZE, written);
+	MT_ASSERT_EQ(0, self_report_export_commit());
+	MT_ASSERT(!(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING));
+	push();
+	push();
+	push();
+	MT_ASSERT_EQ(1, entries(e, 8));
+	MT_ASSERT_EQ(SELF_REPORT_KIND_CANCEL, e[0].kind);
+	MT_ASSERT_EQ(at, e[0].time);
 	MT_ASSERT(device_get_radio_status() & RADIO_STATUS_SELF_REPORT_PENDING);
 }
 
@@ -415,6 +617,14 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c4_self_report_sets_pending_bit_until_exported),
 	MT_CASE(c4_partial_export_keeps_pending_bit),
 	MT_CASE(c4_self_reports_in_flash_set_pending_bit_at_init),
+	MT_CASE(c4_three_pushes_in_the_window_cancel_the_report),
+	MT_CASE(c4_pushes_spread_over_more_than_the_span_do_not_cancel),
+	MT_CASE(c4_pushes_after_the_window_do_nothing),
+	MT_CASE(c4_long_press_in_the_window_is_ignored),
+	MT_CASE(c4_pushes_without_a_report_do_nothing),
+	MT_CASE(c4_the_reporting_press_is_not_a_push),
+	MT_CASE(c4_synthetic_report_opens_no_window),
+	MT_CASE(c4_cancel_after_the_report_was_read_out),
 	MT_CASE(c4_self_report_storage_init_failure_is_reported),
 	MT_CASE(c4_button_gpio_failure_keeps_storage_usable),
 	MT_CASE(c4_eco_session_records_enter_and_leave_uptime),

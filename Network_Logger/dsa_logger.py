@@ -32,6 +32,10 @@ IDLE_SLEEP_SECONDS = 0.01
 DSA_DATA_SET_LEN = 5
 DSA_ECO_LOG_ENTRY_LEN = 6
 DSA_SELF_REPORT_ENTRY_LEN = 3
+# Q13: [kind][24-bit time], SELF_REPORT_V2_* in shared/common_include.h
+DSA_SELF_REPORT_V2_ENTRY_LEN = 4
+SELF_REPORT_KIND_REPORT = 0x00
+SELF_REPORT_KIND_CANCEL = 0x01
 # Upper bound on a single raw NUS frame's flag+payload region, mirroring
 # Network_Base_nrf54's CONFIG_BT_L2CAP_TX_MTU (the base truncates/forwards
 # each NUS notification verbatim at this size). Used to reject an implausible
@@ -55,6 +59,7 @@ DSA_NUS_FLAGS = {
     0x07: "DSA_NUS_FLAG_ECO_LOG",
     0x08: "DSA_NUS_FLAG_CONNECT_STATUS",
     0x0A: "DSA_NUS_FLAG_HEADER_V2",
+    0x0B: "DSA_NUS_FLAG_SELF_REPORT_V2",
 }
 DSA_NUS_FLAG_TIME = 0x01
 DSA_NUS_FLAG_DATA = 0x02
@@ -74,6 +79,8 @@ DSA_NUS_FLAG_CONNECT_STATUS = 0x08
 # identity address. Decoded into the new fields only (0x05 already gave the
 # first three lines).
 DSA_NUS_FLAG_HEADER_V2 = 0x0A
+# Self-reports with cancel records (Release 2.0 Q13); the laptop station only.
+DSA_NUS_FLAG_SELF_REPORT_V2 = 0x0B
 HEADER_V2_LEN = 25
 RESET_CAUSES = {0: "unknown", 1: "power-on", 2: "pin", 3: "watchdog", 4: "software",
                 5: "lockup", 6: "brownout", 7: "debugger", 8: "wake"}
@@ -489,6 +496,8 @@ def parse_payload(flag_value: int, payload: bytes, raw_message: bytes) -> tuple[
         return parse_eco_log_payload(payload)
     if flag_value == DSA_NUS_FLAG_SELF_REPORT:
         return parse_self_report_payload(payload)
+    if flag_value == DSA_NUS_FLAG_SELF_REPORT_V2:
+        return parse_self_report_v2_payload(payload)
     if flag_value == DSA_NUS_FLAG_CONNECT_STATUS:
         return (f"Status: {payload[0]}",)
     if flag_value == DSA_NUS_FLAG_CONTROL:
@@ -516,6 +525,10 @@ def validate_payload(flag_value: int, payload: bytes) -> bool:
             return False
         report_count = payload[0]
         return len(payload[1:]) == report_count * DSA_SELF_REPORT_ENTRY_LEN
+    if flag_value == DSA_NUS_FLAG_SELF_REPORT_V2:
+        if len(payload) < 1:
+            return False
+        return len(payload[1:]) == payload[0] * DSA_SELF_REPORT_V2_ENTRY_LEN
 
     expected_len = DSA_NUS_PAYLOAD_LENGTHS.get(flag_value)
     return expected_len is not None and len(payload) == expected_len
@@ -570,6 +583,22 @@ def parse_self_report_payload(payload: bytes) -> tuple[str, ...]:
         entry = report_payload[offset : offset + DSA_SELF_REPORT_ENTRY_LEN]
         timer = uint24_be_decode(entry)
         lines.append(f"Self-report time: {timer}")
+    return tuple(lines)
+
+
+def parse_self_report_v2_payload(payload: bytes) -> tuple[str, ...]:
+    """Q13: a report gives `Self-report time: T`, a cancel `Self-report
+    cancelled: T` with the time of the report it cancels."""
+    lines = []
+    for index in range(payload[0]):
+        entry = payload[1 + index * DSA_SELF_REPORT_V2_ENTRY_LEN:1 + (index + 1) * DSA_SELF_REPORT_V2_ENTRY_LEN]
+        kind, timer = entry[0], uint24_be_decode(entry[1:4])
+        if kind == SELF_REPORT_KIND_REPORT:
+            lines.append(f"Self-report time: {timer}")
+        elif kind == SELF_REPORT_KIND_CANCEL:
+            lines.append(f"Self-report cancelled: {timer}")
+        else:
+            lines.append(f"Self-report record kind 0x{kind:02X}: {timer}")
     return tuple(lines)
 
 

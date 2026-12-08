@@ -496,9 +496,10 @@ def test_g16_laptop_station_reads_out_and_drains(hil_beacon, nearby, tmp_path):
     contacts = [tuple(int(x) for x in c.groups()) for c in map(STATION_CONTACT.match, text) if c]
     # Q1: the counts in `Transfer complete` are what this readout logged
     self_reports = sum(t.startswith("Self-report time: ") for t in text)
+    cancels = sum(t.startswith("Self-report cancelled: ") for t in text)
     eco = sum(t.startswith("Eco Session ") for t in text)
     assert text[-1] == (f"Transfer complete. Disconnecting. Received contacts: {len(contacts)}, "
-                        f"self-reports: {self_reports}, eco sessions: {eco}")
+                        f"self-reports: {self_reports}, self-report cancels: {cancels}, eco sessions: {eco}")
     own = nearby.own(contacts)
     problems = synthetic.check_complete(own, N)
     assert not problems, "; ".join(problems)
@@ -921,3 +922,34 @@ def test_g26_station_reads_pending_self_reports_below_the_level(hil_beacon, near
     finally:
         log.close()
     assert again == [], f"DK A read again without pending self-reports: {again}"
+
+
+G27_SCRIPT_S = 30  # the script needs about 10 s after boot
+
+
+@pytest.mark.ble
+def test_g27_self_report_cancel_from_the_button_script(lab, nearby):
+    """Q13: the test-only button script plays a report, a long press in the
+    cancel window, three pushes (cancel), three pushes after the window
+    closed and a second report. The readout carries the 10 synthetic reports
+    and both script reports, and one cancel with the first report's time."""
+    image = firmware.beacon_hil(defines=("CONFIG_DSA_DEV_SELF_REPORT_SCRIPT=y",), suffix="_srscript")
+    lab.ensure_a(image, erase=True)
+    lab.reset_a(wait_for=r"Self-report script starts")
+    lab.dut_a.wait_for(r"Self-report script done", G27_SCRIPT_S)
+    lines = list(lab.dut_a.lines)
+    cancelled = [int(m.group(1)) for m in map(re.compile(r"Cancelled self report of uptime (\d+) s").search, lines) if m]
+    ignored = [line for line in lines if "Self report ignored: cancel window open" in line]
+    assert len(cancelled) == 1, f"RTT cancel lines: {cancelled}"
+    assert len(ignored) == 1, f"RTT ignored lines: {ignored}"
+    result = full_readout(lab)
+    assert result.finished and not result.undecodable, f"undecodable: {result.undecodable[:3]}"
+    assert result.self_report_cancels == cancelled, f"cancels {result.self_report_cancels}, RTT {cancelled}"
+    assert len(result.self_reports) == synthetic.HIL_SELF_REPORTS + 2, f"self-reports {result.self_reports}"
+    # The script's second report: the one "Stored" line between the cancel and the end of the script.
+    at = next(i for i, line in enumerate(lines) if "Cancelled self report of uptime" in line)
+    stored = re.compile(r"Stored self report at uptime (\d+) s")
+    second = [int(m.group(1)) for m in map(stored.search, lines[at + 1:]) if m]
+    assert len(second) == 1, f"reports after the cancel: {second}"
+    for t in (cancelled[0], second[0]):
+        assert t in result.self_reports, f"script report {t} not read out"

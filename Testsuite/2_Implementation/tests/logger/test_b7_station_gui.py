@@ -207,17 +207,17 @@ def test_b7_state_decodes_battery_and_status(st):
 def test_b7_state_readout_is_written_at_once_with_all_columns(st, tmp_path):
     clock = Clock()
     store = st.BeaconStateStore(tmp_path, clock=clock)
-    result = st.ReadoutResult(48, contacts=30, self_reports=2, eco_sessions=1, finished=True, uptime_s=86_400,
+    result = st.ReadoutResult(48, contacts=30, self_reports=2, self_report_cancels=1, eco_sessions=1, finished=True, uptime_s=86_400,
                               voltage_mv=2_800)
     store.record_readout(advert(st, 48, radio=0x24, network=0x13, rssi=-71, version=4), result)
     lines = store.path.read_text(encoding="utf-8").splitlines()
     assert lines[0].startswith("# Last_Beacon_State.log") and lines[1].startswith("# updated ")
-    assert lines[2] == ("id;type;last_readout;result;self_reports;eco_sessions;voltage_mv;battery;status_byte;"
+    assert lines[2] == ("id;type;last_readout;result;self_reports;self_report_cancels;eco_sessions;voltage_mv;battery;status_byte;"
                         "status;uptime_s;last_seen;rssi;level;param_version;deactivated;firmware;boot_count;reset_cause;"
                         "discarded;address")
     row = dict(zip(lines[2].split(";"), lines[3].split(";")))
     stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(clock.t))
-    assert row == {"id": "48", "type": "DSA", "last_readout": stamp, "result": "finished", "self_reports": "2",
+    assert row == {"id": "48", "type": "DSA", "last_readout": stamp, "result": "finished", "self_reports": "2", "self_report_cancels": "1",
                    "eco_sessions": "1", "voltage_mv": "2800", "battery": "low", "status_byte": "0x24",
                    "status": "storage full,motion unavailable", "uptime_s": "86400", "last_seen": stamp,
                    "rssi": "-71", "level": "3", "param_version": "4", "deactivated": "",
@@ -356,7 +356,7 @@ def test_b7_station_cli_loop_writes_the_state_file(st, tmp_path):
                                link_factory=lambda d: Link(lab, d, tcv_transfer(d)), scanner_factory=OneScan,
                                report=lambda _m: None, state=store))
     rows = {line.split(";")[0]: line.split(";") for line in store.path.read_text(encoding="utf-8").splitlines()[3:]}
-    assert rows["3"][3] == "finished" and rows["3"][6] == "2800" and rows["3"][7] == "very low"
+    assert rows["3"][3] == "finished" and rows["3"][7] == "2800" and rows["3"][8] == "very low"
     store.flush()
     assert "4" in {line.split(";")[0] for line in store.path.read_text(encoding="utf-8").splitlines()[3:]}
 

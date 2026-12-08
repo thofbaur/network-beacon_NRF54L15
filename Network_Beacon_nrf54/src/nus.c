@@ -591,7 +591,7 @@ static int send_self_reports(struct bt_conn *conn)
 	}
 
 	do {
-		buffer[0] = DSA_NUS_FLAG_SELF_REPORT;
+		buffer[0] = DSA_NUS_FLAG_SELF_REPORT_V2;
 		retry_deadline = k_uptime_get() + NUS_STORAGE_BUSY_TIMEOUT_MS;
 		do {
 			err = self_report_export_begin(
@@ -615,7 +615,7 @@ static int send_self_reports(struct bt_conn *conn)
 
 		buffer[1] = (uint8_t)(bytes_written / SELF_REPORT_ENTRY_SIZE);
 
-		nus_ack_arm(DSA_NUS_FLAG_SELF_REPORT, buffer[1]);
+		nus_ack_arm(DSA_NUS_FLAG_SELF_REPORT_V2, buffer[1]);
 		err = nus_send_confirmed(
 			conn, buffer, bytes_written + NUS_SELF_REPORT_PACKET_HEADER_SIZE);
 		if (err) {

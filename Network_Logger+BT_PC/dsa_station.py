@@ -15,11 +15,11 @@ Readout, as the Base does it (Network_Base_nrf54/src/radio.c, nus.c):
      (network status & 0x0F) is at least --level (and whose ID is --target,
      if given)
   2. connect, log `Status: <radio status>`, subscribe to NUS TX, write "st"
-  3. for each DATA / SELF_REPORT / ECO_LOG batch: write its lines, fsync,
+  3. for each DATA / SELF_REPORT(_V2) / ECO_LOG batch: write its lines, fsync,
      then write the ack {0xAC, flag, count}
   4. after CONTROL "finished": log `Transfer complete. Disconnecting. Received
-     contacts: N, self-reports: N, eco sessions: N` (Q1; the counts of this
-     readout) and disconnect after 50 ms; with no notification for 10 s
+     contacts: N, self-reports: N, self-report cancels: N, eco sessions: N`
+     (Q1, Q13; the counts of this readout) and disconnect after 50 ms; with no notification for 10 s
      disconnect too.
 
 Unlike the Base, the station reads several beacons at the same time
@@ -56,6 +56,7 @@ from dsa_logger import (  # noqa: E402 - path set above
     DSA_NUS_FLAG_ECO_LOG,
     DSA_NUS_FLAG_HEADER_V2,
     DSA_NUS_FLAG_SELF_REPORT,
+    DSA_NUS_FLAG_SELF_REPORT_V2,
     DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE,
     DSA_NUS_FLAGS,
     LogOutput,
@@ -68,7 +69,8 @@ NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"  # laptop -> beacon (write)
 NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"  # beacon -> laptop (notify)
 START_COMMAND = b"st"
 ACK_MAGIC = 0xAC  # DSA_NUS_ACK_MAGIC, shared/common_include.h
-ACKABLE_FLAGS = (DSA_NUS_FLAG_DATA, DSA_NUS_FLAG_SELF_REPORT, DSA_NUS_FLAG_ECO_LOG)
+ACKABLE_FLAGS = (DSA_NUS_FLAG_DATA, DSA_NUS_FLAG_SELF_REPORT, DSA_NUS_FLAG_SELF_REPORT_V2, DSA_NUS_FLAG_ECO_LOG)
+SELF_REPORT_CANCEL_LINE = "Self-report cancelled: "  # dsa_logger, flag 0x0B (Q13)
 DEFAULT_NAMES = ("DSA", "DSL")  # dsa_allowed_adv_names, Base radio.c
 DEFAULT_LEVEL = 3  # Base button 0
 DEFAULT_PARALLEL = 3  # readouts at the same time (S23; bench 2026-11-26: 3 links on one adapter)
@@ -246,6 +248,7 @@ class ReadoutResult:
     beacon_id: int
     contacts: int = 0
     self_reports: int = 0
+    self_report_cancels: int = 0  # cancel records (Q13), not in self_reports
     eco_sessions: int = 0
     batches: int = 0
     rejected: int = 0  # notifications that failed validation: not logged, not acked
@@ -280,7 +283,8 @@ class ReadoutResult:
         parts = [f"ID {self.beacon_id}: {self.contacts} contacts"]
         if self.reported_contacts is not None:
             parts.append(f"of {self.reported_contacts} reported")
-        parts.append(f"{self.self_reports} self-reports, {self.eco_sessions} eco sessions, "
+        parts.append(f"{self.self_reports} self-reports, {self.self_report_cancels} cancelled, "
+                     f"{self.eco_sessions} eco sessions, "
                      f"{self.duration_s:.1f} s, {end}")
         if self.firmware is not None:
             parts.append(f"firmware {self.firmware}, parameter set {self.param_set}, boot {self.boot_count}, "
@@ -342,7 +346,8 @@ def transfer_complete_line(result: ReadoutResult) -> str:
     of the readout (it may be a little higher: contacts recorded during the
     readout are sent too)."""
     return (f"{TRANSFER_COMPLETE}. Received contacts: {result.contacts}, "
-            f"self-reports: {result.self_reports}, eco sessions: {result.eco_sessions}")
+            f"self-reports: {result.self_reports}, self-report cancels: {result.self_report_cancels}, "
+            f"eco sessions: {result.eco_sessions}")
 
 
 async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeout: float = IDLE_TIMEOUT_S,
@@ -412,6 +417,10 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
                 result.contacts += count
             elif flag == DSA_NUS_FLAG_SELF_REPORT:
                 result.self_reports += count
+            elif flag == DSA_NUS_FLAG_SELF_REPORT_V2:
+                cancels = sum(line.startswith(SELF_REPORT_CANCEL_LINE) for line in lines)
+                result.self_report_cancels += cancels
+                result.self_reports += count - cancels
             else:
                 result.eco_sessions += count
             try:
@@ -438,7 +447,7 @@ async def read_beacon(link: Link, advert: Advert, output: LogOutput, idle_timeou
 
 
 STATE_FILE = "Last_Beacon_State.log"
-STATE_COLUMNS = ("id", "type", "last_readout", "result", "self_reports", "eco_sessions", "voltage_mv", "battery",
+STATE_COLUMNS = ("id", "type", "last_readout", "result", "self_reports", "self_report_cancels", "eco_sessions", "voltage_mv", "battery",
                  "status_byte", "status", "uptime_s", "last_seen", "rssi", "level", "param_version", "deactivated",
                  "firmware", "boot_count", "reset_cause", "discarded", "address")
 # Bits of the advertised radio status byte (shared/common_include.h RADIO_STATUS_*, device.h STORAGE_STATUS_*)
@@ -520,7 +529,7 @@ class BeaconStateStore:
     def record_readout(self, advert: Advert, result: ReadoutResult) -> None:
         row = self._advert(advert)
         row.update(last_readout=self._now(), result=result.end, self_reports=str(result.self_reports),
-                   eco_sessions=str(result.eco_sessions))
+                   self_report_cancels=str(result.self_report_cancels), eco_sessions=str(result.eco_sessions))
         if result.voltage_mv is not None:
             row["voltage_mv"] = str(result.voltage_mv)
         if result.uptime_s is not None:

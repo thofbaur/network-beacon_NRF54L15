@@ -17,6 +17,9 @@ FLAG_SELF_REPORT = 0x06
 FLAG_ECO_LOG = 0x07
 FLAG_CONNECT_STATUS = 0x08
 FLAG_HEADER_V2 = 0x0A
+FLAG_SELF_REPORT_V2 = 0x0B
+KIND_REPORT = 0x00
+KIND_CANCEL = 0x01
 ACK_MAGIC = 0xAC
 
 
@@ -52,6 +55,11 @@ def data(contacts: list[tuple[int, int, int]]) -> bytes:
 
 def self_reports(times: list[int]) -> bytes:
     return bytes([FLAG_SELF_REPORT, len(times)]) + b"".join(be(t, 3) for t in times)
+
+
+def self_reports_v2(entries: list[tuple[int, int]]) -> bytes:
+    """Q13: (kind, time) entries; KIND_CANCEL carries the cancelled report's time."""
+    return bytes([FLAG_SELF_REPORT_V2, len(entries)]) + b"".join(bytes([k]) + be(t, 3) for k, t in entries)
 
 
 def eco_log(sessions: list[tuple[int, int]]) -> bytes:

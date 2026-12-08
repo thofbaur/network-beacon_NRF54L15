@@ -693,3 +693,37 @@ Decision:
   bits and masks against the firmware), B7 (`should_read`, status names),
   G26 (the station at level 3 reads DK A at level 2, bit clear afterwards,
   no second readout).
+
+## 2026-12-07: Cancel A Self-Report, Recorded As Its Own Entry (Q13)
+
+Context: a 3 s press stores a self-report at once; a press by mistake could
+not be taken back, and the analysis could not tell it from a real one.
+
+Decision:
+
+- The report is stored at once as before and opens a cancel window of
+  `CONFIG_DSA_SELF_REPORT_CANCEL_WINDOW_S` (30 s). In the window a 3 s
+  press stores nothing; `CONFIG_DSA_SELF_REPORT_CANCEL_PRESSES` (3) pushes
+  within `CONFIG_DSA_SELF_REPORT_CANCEL_SPAN_MS` (2 s) store a cancel
+  record, the LED blinks 3 times and the window closes, so a correct
+  report can follow at once. Pushes are debounced presses; the press that
+  made the report does not count. Outside a window pushes do nothing. A
+  reset in the window keeps the report. Synthetic dev reports open no
+  window.
+- The cancel is its own record, kept and exported like a report, rather
+  than a report held back for 30 s: cancelled reports stay visible in the
+  data, and a readout during the window cannot lose either one. Entry
+  3 → 4 bytes, `[kind][24-bit time]`; a cancel carries the time of the
+  report it cancels, so it can be matched when it arrives in a later
+  readout. `SELF_REPORT_STORAGE_VERSION` 4 → 5 (old blocks are not read;
+  26 instead of 34 slots in 0x2000).
+- Export with a new flag `0x0B` (`DSA_NUS_FLAG_SELF_REPORT_V2`), same
+  header as `0x06`; `0x06` stays for firmware 1.x, the decoder tells the
+  formats apart by the flag. The station logs `Self-report cancelled: T`
+  and counts cancels separately in `Transfer complete`. The retired DK
+  Base does not know `0x0B`.
+- Test only: `CONFIG_DSA_DEV_SELF_REPORT_SCRIPT` plays debounced button
+  events at boot (the button cannot be pressed from the PC); it depends on
+  the development options, E3 refuses it in release builds.
+- Tests: C1 (geometry), C4 (state machine at GPIO level, records), A1
+  (flag and layout), B1, B7 (decoding, counts, ack), E3, G16, G27, I2.

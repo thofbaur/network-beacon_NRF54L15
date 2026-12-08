@@ -26,6 +26,7 @@ FORBIDDEN_Y = [
     "CONFIG_DSA_DEV_ECO_LED_INDICATOR",
     "CONFIG_DSA_DEV_UPTIME_LOG",
     "CONFIG_DSA_DEV_WATCHDOG_HANG_TRIGGER",
+    "CONFIG_DSA_DEV_SELF_REPORT_SCRIPT",
     "CONFIG_PRINTK",
     "CONFIG_LOG",
     "CONFIG_CONSOLE",
@@ -99,6 +100,18 @@ def test_e3_forced_id_reaches_the_test_build(pytestconfig):
     firmware.build(image)
     values = firmware.dot_config(image.build_dir, "Network_Beacon_nrf54")
     assert values.get("CONFIG_DSA_DEV_FORCE_ID") == "48"
+
+def test_e3_self_report_script_reaches_the_test_build(pytestconfig):
+    """Q13: DSA_DEV_SELF_REPORT_SCRIPT depends on the development options; the
+    G27 image must get it (the release build has no such symbol, checked in
+    test_e3_release_build_config through FORBIDDEN_Y)."""
+    if not pytestconfig.getoption("--run-builds"):
+        pytest.skip("pass --run-builds to build the self-report script test image")
+    image = firmware.beacon_hil(defines=("CONFIG_DSA_DEV_SELF_REPORT_SCRIPT=y",), suffix="_srscript")
+    firmware.build(image)
+    values = firmware.dot_config(image.build_dir, "Network_Beacon_nrf54")
+    assert values.get("CONFIG_DSA_DEV_SELF_REPORT_SCRIPT") == "y"
+
 
 def test_e3_base_release_conf_files_do_not_autostart():
     """CONFIG_DSA_BASE_AUTOSTART is for the hardware tests (H5, H6, H9, H12)

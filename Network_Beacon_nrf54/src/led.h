@@ -5,6 +5,8 @@
 
 void led_init(void);
 void led_signal_self_report(void);
+/* Q13: three short blinks of the self-report LED. */
+void led_signal_self_report_cancel(void);
 void led_suspend_blinking(void);
 void led_resume_blinking(void);
 void led_command_begin(void);

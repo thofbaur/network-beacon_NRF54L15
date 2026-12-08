@@ -24,6 +24,7 @@ FLAG_NAMES = [
     "DSA_NUS_FLAG_ECO_LOG",
     "DSA_NUS_FLAG_CONNECT_STATUS",
     "DSA_NUS_FLAG_HEADER_V2",
+    "DSA_NUS_FLAG_SELF_REPORT_V2",
 ]
 
 
@@ -113,13 +114,29 @@ def test_a1_connect_status_payload_is_one_byte(header):
     "logger_name, base_define, beacon_header, beacon_define",
     [
         ("DSA_DATA_SET_LEN", "DSA_DATA_SET_LEN", "network.h", "NETWORK_CONTACT_ENTRY_SIZE"),
-        ("DSA_SELF_REPORT_ENTRY_LEN", "DSA_SELF_REPORT_SET_LEN", "self_report.h", "SELF_REPORT_ENTRY_SIZE"),
         ("DSA_ECO_LOG_ENTRY_LEN", "DSA_ECO_LOG_SET_LEN", "eco_log.h", "ECO_LOG_ENTRY_SIZE"),
     ],
 )
 def test_a1_entry_sizes_agree(base_parser, logger_name, base_define, beacon_header, beacon_define):
     beacon_value = parse_defines(BEACON_SRC / beacon_header)[beacon_define]
     assert getattr(dsa_logger(), logger_name) == base_parser[base_define] == beacon_value
+
+
+def test_a1_self_report_v1_entry_size_agrees(base_parser):
+    """Flag 0x06 (3-byte times, firmware 1.x): the retired Base and the
+    decoder (old logs and old tags); the beacon sends 0x0B since Q13."""
+    assert dsa_logger().DSA_SELF_REPORT_ENTRY_LEN == base_parser["DSA_SELF_REPORT_SET_LEN"] == 3
+
+
+def test_a1_self_report_v2_layout_agrees(header):
+    """Q13: the beacon's self-report entry is the 0x0B entry the decoder reads."""
+    logger = dsa_logger()
+    assert re.search(r"#define\s+SELF_REPORT_ENTRY_SIZE\s+\(\(uint16_t\)SELF_REPORT_V2_ENTRY_LEN\)",
+                     read_text(BEACON_SRC / "self_report.h"))
+    assert logger.DSA_SELF_REPORT_V2_ENTRY_LEN == header["SELF_REPORT_V2_ENTRY_LEN"] == 4
+    assert (header["SELF_REPORT_V2_POS_KIND"], header["SELF_REPORT_V2_POS_TIME"]) == (0, 1)
+    assert logger.SELF_REPORT_KIND_REPORT == header["SELF_REPORT_KIND_REPORT"]
+    assert logger.SELF_REPORT_KIND_CANCEL == header["SELF_REPORT_KIND_CANCEL"]
 
 
 def test_a1_logger_frame_limit_matches_base_mtu():

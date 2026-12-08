@@ -67,7 +67,7 @@ static const struct flash_ring_store_config batch_cfg = {
 	.offset = SHIM_PARTITION_OFFSET_self_report_storage,
 	.partition_size = CONFIG_DSA_SELF_REPORT_FLASH_SIZE_BYTES,
 	.magic = 0x44534152U,
-	.version = 4U,
+	.version = 5U,
 	.entry_size = SELF_REPORT_ENTRY_SIZE,
 	.block_entry_capacity = SELF_REPORT_STORAGE_BLOCK_ENTRIES,
 	.block_count = SELF_REPORT_STORAGE_BLOCK_COUNT,
@@ -253,7 +253,10 @@ MT_TEST(c1_production_geometry)
 	MT_ASSERT_EQ(4064, FLASH_RING_STORE_SLOT_SIZE(NETWORK_STORAGE_BLOCK_CONTACTS,
 						      NETWORK_STORAGE_CONTACT_SIZE));
 	MT_ASSERT_EQ(242, NETWORK_STORAGE_BLOCK_COUNT);
-	MT_ASSERT_EQ(34, SELF_REPORT_STORAGE_BLOCK_COUNT);
+	/* Self-reports (Q13): 64 entries of 4 B + header = 288 B, slot 304 B:
+	 * 26 slots in 0x2000 (34 with 3-byte entries).
+	 */
+	MT_ASSERT_EQ(26, SELF_REPORT_STORAGE_BLOCK_COUNT);
 	MT_ASSERT_EQ(56, ECO_LOG_STORAGE_BLOCK_COUNT);
 	MT_ASSERT(NETWORK_STORAGE_BLOCK_COUNT *
 			  FLASH_RING_STORE_SLOT_SIZE(NETWORK_STORAGE_BLOCK_CONTACTS,

@@ -80,6 +80,34 @@ def test_b1_self_report(log, t):
     assert decode(log, frames.self_reports([t])) == (f"Self-report time: {t}",)
 
 
+@pytest.mark.parametrize("t", EDGE_24)
+def test_b1_self_report_v2_report_and_cancel(log, t):
+    """Q13: flag 0x0B, [kind][24-bit time]."""
+    assert decode(log, frames.self_reports_v2([(frames.KIND_REPORT, t), (frames.KIND_CANCEL, t)])) == (
+        f"Self-report time: {t}", f"Self-report cancelled: {t}")
+
+
+def test_b1_self_report_v2_mixed_in_order(log):
+    entries = [(frames.KIND_REPORT, 10), (frames.KIND_REPORT, 500), (frames.KIND_CANCEL, 500), (frames.KIND_REPORT, 900)]
+    assert decode(log, frames.self_reports_v2(entries)) == (
+        "Self-report time: 10", "Self-report time: 500", "Self-report cancelled: 500", "Self-report time: 900")
+
+
+def test_b1_self_report_v2_unknown_kind_is_kept(log):
+    assert decode(log, frames.self_reports_v2([(0x07, 42)])) == ("Self-report record kind 0x07: 42",)
+
+
+@pytest.mark.parametrize("payload, valid", [
+    (bytes([0]), True),
+    (bytes([1, 0, 0, 0, 5]), True),
+    (bytes([1, 0, 0, 5]), False),  # a 3-byte entry under 0x0B
+    (bytes([2, 0, 0, 0, 5]), False),
+    (b"", False),
+])
+def test_b1_self_report_v2_length_is_validated(log, payload, valid):
+    assert log.validate_payload(frames.FLAG_SELF_REPORT_V2, payload) is valid
+
+
 @pytest.mark.parametrize("enter, leave", [(0, 0), (1, 2), (0xFFFFFE, 0xFFFFFF), (0xFFFFFF, 0)])
 def test_b1_eco_session(log, enter, leave):
     assert decode(log, frames.eco_log([(enter, leave)])) == (f"Eco Session Enter: {enter}, Leave: {leave}",)

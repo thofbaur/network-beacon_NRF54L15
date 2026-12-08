@@ -20,15 +20,17 @@ repository, read as they are at test time.
 
 | Case | Input | Expected result |
 |---|---|---|
-| `test_a1_flag_values_match_logger[<flag>]` (8 flags) | `#define DSA_NUS_FLAG_*` from the header; logger constant of the same name and `DSA_NUS_FLAGS` table | Each value in the header equals the logger constant, and the logger's name table maps the value back to that name. |
-| `test_a1_logger_knows_no_extra_flags` | Set of the 9 header flag values; keys of `DSA_NUS_FLAGS` | The logger knows exactly these 9 flags (with `DSA_NUS_FLAG_HEADER_V2`, S6). |
+| `test_a1_flag_values_match_logger[<flag>]` (10 flags) | `#define DSA_NUS_FLAG_*` from the header; logger constant of the same name and `DSA_NUS_FLAGS` table | Each value in the header equals the logger constant, and the logger's name table maps the value back to that name. |
+| `test_a1_logger_knows_no_extra_flags` | Set of the 10 header flag values; keys of `DSA_NUS_FLAGS` | The logger knows exactly these 10 flags (with `DSA_NUS_FLAG_HEADER_V2`, S6, and `DSA_NUS_FLAG_SELF_REPORT_V2`, Q13). |
 | `test_a1_flags_are_unique` | The 8 header flag values | No two flags share a value. |
 | `test_a1_ack_magic_cannot_collide` | `DSA_NUS_ACK_MAGIC`; flag values; characters `'s'`, `'t'` | Magic is `0xAC`, differs from every flag and from the `"st"` start command. |
 | `test_a1_fixed_payload_lengths_match_base[...]` | Logger `DSA_NUS_PAYLOAD_LENGTHS`; Base `DSA_TIME_LEN`, `DSA_VOLTAGE_LEN`, `DSA_CONTROL_LEN`, `DSA_TIME_CONTACT_VOLTAGE_LEN` | TIME 4, VOLTAGE 2, CONTROL 8, TIME_CONTACTS_VOLTAGE 9 in both. |
 | `test_a1_header_v2_layout_matches_logger` | `HEADER_V2_*` of `common_include.h`; logger length; `frames.header_v2` | Length 25 in both; offsets 0, 4, 7, 9, 11, 12, 15, 18, 24; the first 9 payload bytes equal 0x05's; the logger reads the last byte as `Parameter Set` (Q8). |
 | `test_a1_reset_causes_match_logger` | `RESET_CAUSE_*` of `common_include.h`; `RESET_CAUSES` of the logger | Same values and names. |
 | `test_a1_connect_status_payload_is_one_byte` | Logger length for `DSA_NUS_FLAG_CONNECT_STATUS` | 1. |
-| `test_a1_entry_sizes_agree[...]` | Logger `DSA_DATA_SET_LEN` / `DSA_SELF_REPORT_ENTRY_LEN` / `DSA_ECO_LOG_ENTRY_LEN`; Base `*_SET_LEN`; beacon `NETWORK_CONTACT_ENTRY_SIZE` / `SELF_REPORT_ENTRY_SIZE` / `ECO_LOG_ENTRY_SIZE` | 5 / 3 / 6 bytes, identical in all three. |
+| `test_a1_entry_sizes_agree[...]` | Logger `DSA_DATA_SET_LEN` / `DSA_ECO_LOG_ENTRY_LEN`; Base `*_SET_LEN`; beacon `NETWORK_CONTACT_ENTRY_SIZE` / `ECO_LOG_ENTRY_SIZE` | 5 / 6 bytes, identical in all three. |
+| `test_a1_self_report_v1_entry_size_agrees` | Logger `DSA_SELF_REPORT_ENTRY_LEN`; Base `DSA_SELF_REPORT_SET_LEN` | 3 bytes (flag `0x06`, firmware 1.x and the retired Base). |
+| `test_a1_self_report_v2_layout_agrees` | Beacon `SELF_REPORT_ENTRY_SIZE`; `SELF_REPORT_V2_*`, `SELF_REPORT_KIND_*` in the header; logger constants | The beacon entry is the `0x0B` entry: 4 bytes, kind at 0, time at 1; kinds report 0, cancel 1 (Q13). |
 | `test_a1_logger_frame_limit_matches_base_mtu` | Logger `MAX_NUS_RAW_PAYLOAD_LEN`; `CONFIG_BT_L2CAP_TX_MTU` in Base `prj.conf` | Both 247. |
 | `test_a1_beacon_offers_its_full_tx_mtu` | Beacon `prj.conf`: `CONFIG_BT_L2CAP_TX_MTU`, `CONFIG_BT_BUF_ACL_RX_SIZE`, `CONFIG_BT_BUF_ACL_TX_SIZE` | TX MTU 498; RX and TX buffer size ≥ MTU + 4, so the MTU exchange offers 498 (DECISIONS 2026-11-26). |
 | `test_a1_finished_marker_matches` | Text of beacon `nus.c` and Base `message_parser.c`; logger `DSA_CONTROL_FINISHED_PAYLOAD` | All contain / use `"finished"`. |

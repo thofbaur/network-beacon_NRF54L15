@@ -188,6 +188,8 @@ class Readout:
     header: dict[str, str] | None = None
     contacts: list[tuple[int, int, int]] = field(default_factory=list)  # (id2, timer, rssi)
     self_reports: list[int] = field(default_factory=list)
+    # Q13: times of the cancelled reports (flag 0x0B, kind cancel)
+    self_report_cancels: list[int] = field(default_factory=list)
     eco_sessions: list[tuple[int, int]] = field(default_factory=list)
     finished: bool = False
     disconnected_by_peer: bool = False  # the beacon ended the link, not the computer
@@ -215,6 +217,15 @@ def _decode_into(result: Readout, data: bytes) -> None:
             result.contacts.append((int(parts[0]), int(parts[1]), int(parts[2])))
     elif flag == frames.FLAG_SELF_REPORT:
         result.self_reports += [int(line.split(": ")[1]) for line in lines]
+    elif flag == frames.FLAG_SELF_REPORT_V2:
+        for line in lines:
+            text, value = line.rsplit(": ", 1)
+            if text == "Self-report cancelled":
+                result.self_report_cancels.append(int(value))
+            elif text == "Self-report time":
+                result.self_reports.append(int(value))
+            else:
+                result.undecodable.append(data)
     elif flag == frames.FLAG_ECO_LOG:
         for line in lines:
             enter, leave = (int(p.split(": ")[1]) for p in line.split(", "))
@@ -315,7 +326,8 @@ async def _readout(
                 if result.finished and finished_at is None:
                     finished_at = time.monotonic()
                 flag = data[0]
-                if flag in (frames.FLAG_DATA, frames.FLAG_SELF_REPORT, frames.FLAG_ECO_LOG) and len(data) >= 2:
+                if flag in (frames.FLAG_DATA, frames.FLAG_SELF_REPORT, frames.FLAG_SELF_REPORT_V2,
+                            frames.FLAG_ECO_LOG) and len(data) >= 2:
                     index = batch_index.get(flag, 0)
                     batch_index[flag] = index + 1
                     ack = ack_policy(flag, data[1], index)

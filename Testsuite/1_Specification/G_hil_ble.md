@@ -174,7 +174,7 @@ hides addresses).
 |---|---|
 | Input | `dsa_station.run_station` (level 1, target DK A, one readout) on the computer's adapter, log into a temporary folder; then a full readout with `ble.readout` |
 | Implementation | `test_g16_laptop_station_reads_out_and_drains` |
-| Expected result | The readout finishes; every log line in the dsa_logger format with DK A's ID; first line `Status: …`, last `Transfer complete. Disconnecting. Received contacts: N, self-reports: N, eco sessions: N` with the numbers of contact, self-report and eco lines of this readout (Q1); all 500 synthetic contacts and 10 self-reports; nothing rejected, nothing unacked; the second readout has no own contacts and no self-reports. |
+| Expected result | The readout finishes; every log line in the dsa_logger format with DK A's ID; first line `Status: …`, last `Transfer complete. Disconnecting. Received contacts: N, self-reports: N, self-report cancels: N, eco sessions: N` with the numbers of contact, self-report, cancel and eco lines of this readout (Q1, Q13); all 500 synthetic contacts and 10 self-reports; nothing rejected, nothing unacked; the second readout has no own contacts and no self-reports. |
 
 ### G17 – Readout on 1M PHY (Q10)
 
@@ -263,3 +263,12 @@ hides addresses).
 | Requirements | DK A, Bluetooth adapter |
 | Implementation | `test_g26_station_reads_pending_self_reports_below_the_level` |
 | Expected result | Before: radio status bit 7 set, level below 3. The readout finishes with the 10 self-reports; afterwards bit 7 is clear and the second run reads nothing. |
+
+### G27 – Self-report cancel from the button script (Q13)
+
+| | |
+|---|---|
+| Input | `beacon_hil` with `CONFIG_DSA_DEV_SELF_REPORT_SCRIPT=y` (`beacon_hil_srscript`), flashed with `--erase`; reset; RTT log until `Self-report script done` (≤ 30 s); full readout |
+| Requirements | DK A, Bluetooth adapter |
+| Implementation | `test_g27_self_report_cancel_from_the_button_script` |
+| Expected result | RTT: one `Self report ignored: cancel window open`, one `Cancelled self report of uptime T s` and after it one `Stored self report` line (the second report). Readout (flag `0x0B`): the 10 synthetic reports and both script reports, one cancel with time T, nothing undecodable. |

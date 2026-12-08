@@ -10,6 +10,22 @@
 #define DSA_NUS_FLAG_SELF_REPORT		0x06
 #define DSA_NUS_FLAG_ECO_LOG			0x07
 
+/* Self-reports with cancel records (Release 2.0 Q13), sent instead of
+ * DSA_NUS_FLAG_SELF_REPORT (3-byte times, firmware 1.x). Payload after the
+ * flag: a count byte, then count entries of 4 bytes:
+ *   0  Kind (SELF_REPORT_KIND_*)       1
+ *   1  Time (uptime, s, low 24 bits)   3   big endian
+ * A report carries its own time; a cancel the time of the report it
+ * cancels (always the beacon's last report, at most the cancel window
+ * earlier; the cancel may arrive in the next readout).
+ */
+#define DSA_NUS_FLAG_SELF_REPORT_V2		0x0B
+#define SELF_REPORT_V2_ENTRY_LEN		4
+#define SELF_REPORT_V2_POS_KIND			0
+#define SELF_REPORT_V2_POS_TIME			1
+#define SELF_REPORT_KIND_REPORT			0x00
+#define SELF_REPORT_KIND_CANCEL			0x01
+
 /* Readout header v2 (Release 2.0 S6, S13, Q5), sent instead of
  * DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE at the start of a readout. Payload
  * after the flag, big endian:

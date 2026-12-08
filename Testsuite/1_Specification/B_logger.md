@@ -45,6 +45,10 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b1_data_multiple_contacts_in_order` | 48 contacts (id2 = i, timer = 1000·i, RSSI 40+i) | 48 lines in order. |
 | `test_b1_data_empty_batch` | `02 00` | No line. |
 | `test_b1_self_report[<t>]` | Flag `0x06`, one timer at 24-bit edges | `Self-report time: <t>`. |
+| `test_b1_self_report_v2_report_and_cancel[<t>]` | Flag `0x0B` (Q13), a report and a cancel at 24-bit edges | `Self-report time: <t>`, `Self-report cancelled: <t>`. |
+| `test_b1_self_report_v2_mixed_in_order` | Reports 10, 500, cancel 500, report 900 | Four lines in that order. |
+| `test_b1_self_report_v2_unknown_kind_is_kept` | Kind 0x07 | `Self-report record kind 0x07: 42` (logged, not lost). |
+| `test_b1_self_report_v2_length_is_validated[...]` | Count 0, 1 × 4 B, 1 × 3 B, 2 with one entry, empty | Valid only when the length is count × 4 + 1. |
 | `test_b1_eco_session[...]` | Flag `0x07`, (enter, leave) ∈ {(0,0), (1,2), (0xFFFFFE,0xFFFFFF), (0xFFFFFF,0)} | `Eco Session Enter: <a>, Leave: <b>`. |
 | `test_b1_header_v2_adds_the_new_fields` | `0A` header v2: boot 0xFFFF, cause 3, discarded 0xFFFFFF, version 2.10.255, address C4:12:34:56:78:9A, parameter set 200; one byte short; cause 99 | `Boot Count: 65535`, `Reset Cause: 3 (watchdog)`, `Contacts Discarded: 16777215`, `Firmware: 2.10.255`, `Address: C4:12:34:56:78:9A`, `Parameter Set: 200` (timer, contacts and voltage come from the 0x05 before it); nothing for the short one; `unknown` for 99. |
 | `test_b1_connect_status[<s>]` | `08 <s>`, s ∈ {0, 1, 0x7F, 0xFF} | `Status: <s>`. |
@@ -178,10 +182,11 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_should_read[...]` | Network status 0x03/0x02/0x87/0x70 against level 3 or 1; target ID 48 or 49 | Read only at level ≥ threshold (low nibble only) and matching target. |
 | `test_b7_should_read_pending_self_report[...]` | Radio status 0x80/0xA4/0x7F, network status 0x00/0x31, level 3 or 7, target none/48/49 | Read regardless of the level while bit 7 is set (S12); bits 0–6 do not count; the target still applies. |
 | `test_b7_parse_advert_pending_self_report` | Advertisement with radio status 0x80, and 0x7F | `self_report_pending` true, false. |
-| `test_b7_full_readout_log_lines` | TCV, DATA (3), SELF_REPORT (2), ECO_LOG (1), `finished` | `Status: 32`, TCV lines, 3 contacts, 2 self-reports, 1 eco session, `Transfer complete. Disconnecting. Received contacts: 3, self-reports: 2, eco sessions: 1` (Q1), all with the advertised ID; the station disconnects. |
+| `test_b7_full_readout_log_lines` | TCV, DATA (3), SELF_REPORT (2), ECO_LOG (1), `finished` | `Status: 32`, TCV lines, 3 contacts, 2 self-reports, 1 eco session, `Transfer complete. Disconnecting. Received contacts: 3, self-reports: 2, self-report cancels: 0, eco sessions: 1` (Q1, Q13), all with the advertised ID; the station disconnects. |
 | `test_b7_transfer_complete_counts_only_this_readout` | Two readouts (5 and 2 contacts) into one log | Q1: each `Transfer complete` line carries the counts of its own readout (5, then 2), not a running total. |
 | `test_b7_transfer_complete_prefix_is_the_decoders_line` | `transfer_complete_line` | Q1: starts with the decoder's `Transfer complete. Disconnecting` and `. `, so readers of the old line find the new one. |
 | `test_b7_acks_match_batches` | as above | Acks `AC 02 03`, `AC 06 02`, `AC 07 01`. |
+| `test_b7_self_report_v2_counts_reports_and_cancels` | TCV, `0x0B` with report 7, cancel 7, report 9, `finished` | The three lines; `Transfer complete … self-reports: 2, self-report cancels: 1, eco sessions: 0`; ack `AC 0B 03` (Q13). |
 | `test_b7_batch_is_on_disk_before_its_ack` | as above | For every ack: the batch's lines were written and synced before it. |
 | `test_b7_status_line_comes_before_start` | as above | `Status` logged before `"st"` is written. |
 | `test_b7_empty_data_batch_is_acked_without_lines` | `02 00`, `finished` | Acked, no contact line. |
@@ -190,7 +195,7 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_ack_failure_is_counted_as_unacked` | Ack write fails | Lines on disk, counted as unacked (sent again next time). |
 | `test_b7_idle_timeout_ends_the_link` | No notification after `"st"` | Idle timeout, the station disconnects. |
 | `test_b7_readout_with_header_v2` | 0x05, header v2 (boot 7, watchdog, 12 discarded, 2.0.1, address, parameter set 4), 2 contacts, finished | Lines: status, timer, contacts, voltage, then the six header v2 lines once; result fields set; summary names firmware, parameter set, boot, reset and the discarded contacts. |
-| `test_b7_summary_line` | as the full readout | `ID 48: 3 contacts, of 3 reported, 2 self-reports, 1 eco sessions, …, finished`. |
+| `test_b7_summary_line` | as the full readout | `ID 48: 3 contacts, of 3 reported, 2 self-reports, 0 cancelled, 1 eco sessions, …, finished`. |
 | `test_b7_scan_returns_first_matching_beacon` | Level 1, a `DSZ` with level 9, level 4 (threshold 3) | The level-4 beacon. |
 | `test_b7_scan_times_out` | Only a level-1 beacon | None after the timeout. |
 | `test_b7_station_reads_beacons_in_turn_and_retries_failed_connects` | Three scans (ID 1, 1, 2); the first connect fails with the Windows abort error | Readouts of ID 1 and 2, both finished; the failure reported; a fresh scan for each readout. |
@@ -203,7 +208,7 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_parallel_shared_log_file_has_every_line` | 3 beacons at once into the real `LogOutput` | Every line in the B4 format; per ID 480 contacts, `Status` first, `Transfer complete` with `Received contacts: 480` last. |
 | `test_b7_parallel_must_be_positive` | `parallel=0` | `ValueError`. |
 | `test_b7_state_decodes_battery_and_status` | Network status 0x05–0x35, 0x85; radio status 0x00, 0x24, 0x7F, 0x80, 0xFF | Battery ok / low / very low / critical (eco bit ignored); status names of bits 0–7 (bit 7 `self-report pending`, S12), `-` for none. |
-| `test_b7_state_readout_is_written_at_once_with_all_columns` | One finished readout (uptime, voltage, 2 self-reports, 1 eco session) | `Last_Beacon_State.log` written at once: two comment lines, the 21-column header (with `param_version`, `deactivated` and the header v2 columns `firmware`, `boot_count`, `reset_cause`, `discarded`, `address`), the row with every value (version 4); no temporary file left. |
+| `test_b7_state_readout_is_written_at_once_with_all_columns` | One finished readout (uptime, voltage, 2 self-reports, 1 eco session) | `Last_Beacon_State.log` written at once: two comment lines, the 22-column header (with `self_report_cancels` (Q13), `param_version`, `deactivated` and the header v2 columns `firmware`, `boot_count`, `reset_cause`, `discarded`, `address`), the row with every value (version 4); no temporary file left. |
 | `test_b7_state_keeps_the_header_v2_fields` | A readout with header v2 values, then one without | `param_version` from the header (Q8); `firmware`, `boot_count`, `reset_cause`, `discarded`, `address` of the first kept. |
 | `test_b7_state_advertisements_alone_are_written_at_most_every_5_min` | Advertisements at 0, 299, 300, 310 s | File written at 300 s, not before; `flush()` writes what is pending. |
 | `test_b7_state_connection_failure_keeps_the_last_readout` | Readout, then a failed connection | Result `connection failed`, last readout unchanged; never read: empty (sorts first). |

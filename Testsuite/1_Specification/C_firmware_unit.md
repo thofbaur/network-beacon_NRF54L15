@@ -45,13 +45,13 @@ hardware by F1: reads return the stored length, identical writes return 0,
 | | |
 |---|---|
 | What is tested | The flash FIFO under contacts, self-reports and eco sessions: a ring of slots directly on the RRAM (S22), against the RRAM fake `fakes/fake_flash.c` (16 B write unit, no erase needed, writes counted per 16 B line, power cut tears the interrupted write). |
-| Configurations | CONTACT = production contact store (entries 5 B, 804 per block, 242 slots, `flush_batch = 0`, partition `contact_storage`, storage-full bit `STORAGE_FULL_CONTACT`); BATCH = production self-report store (3 B, 64 per block, 34 slots, `flush_batch = 64`); SMALL = 3 slots × 4 entries of 5 B, storage-full bit `STORAGE_FULL_ECO_LOG` |
+| Configurations | CONTACT = production contact store (entries 5 B, 804 per block, 242 slots, `flush_batch = 0`, partition `contact_storage`, storage-full bit `STORAGE_FULL_CONTACT`); BATCH = production self-report store (4 B since Q13, 64 per block, 26 slots, `flush_batch = 64`); SMALL = 3 slots × 4 entries of 5 B, storage-full bit `STORAGE_FULL_ECO_LOG` |
 | Entry pattern | Entry *i* = bytes derived from *i* (bytes 0–2 carry *i* XOR a fixed pattern), so every entry is self-checking for corruption and order |
 | Implementation | `2_Implementation/firmware_unit/tests/test_c1_flash_ring_store.c` |
 
 | Case | Input | Expected result |
 |---|---|---|
-| `c1_production_geometry` | `network_storage.h`, `*_storage.h` macros | Block 4048 B (20 B header + 804 × 5 B, padded to 16 B), slot 4064 B (+ 16 B retired marker): 242 contact slots in 0xf1000; 34 self-report and 56 eco slots in 0x2000 (S22). |
+| `c1_production_geometry` | `network_storage.h`, `*_storage.h` macros | Block 4048 B (20 B header + 804 × 5 B, padded to 16 B), slot 4064 B (+ 16 B retired marker): 242 contact slots in 0xf1000; 26 self-report (4-byte entries, Q13; 34 with 3 bytes) and 56 eco slots in 0x2000 (S22). |
 | `c1_crc_is_crc32_ieee` | "123456789"; same in two parts | 0xCBF43926, equal to `crc32_ieee()`, incremental. |
 | `c1_init_empty_partition_has_no_entries` | CONTACT, erased flash | Init 0, count 0, not full, no init fault, no write. |
 | `c1_append_then_peek_returns_entries_in_order` | CONTACT: append entries 0–9, drain | 10 entries in order, count 0. |
@@ -189,17 +189,25 @@ hardware by F1: reads return the stored length, identical writes return 0,
 
 | Case | Input | Expected result |
 |---|---|---|
-| `c4_long_press_records_one_self_report` | Uptime 100 s; press; advance 40 + 3000 ms | 1 report, timer 103 s; LED signalled once. |
+| `c4_long_press_records_one_self_report` | Uptime 100 s; press; advance 40 + 3000 ms | 1 report (4 bytes: kind 0, timer 103 s); LED signalled once. |
 | `c4_short_press_records_nothing` | Press; advance 1540 ms; release; advance 6040 ms | 0 reports. |
 | `c4_bouncing_contact_is_debounced` | 5 × (press, 5 ms, release, 5 ms); press; advance 3040 ms | 1 report. |
 | `c4_holding_button_records_only_once` | Press; advance 15040 ms | 1 report. |
 | `c4_button_held_at_boot_records_after_long_press` | Input 1 before init; advance 3000 ms | 1 report. |
 | `c4_self_report_time_is_low_24_bits` | Append t = 0x01000010 | Stored 0x10. |
-| `c4_self_reports_flush_to_flash_and_export_in_order` | Append t = 0…299 (work run after each); export all | 300 reports, values 0…299 in order; count 0. |
+| `c4_self_reports_flush_to_flash_and_export_in_order` | Append t = 0…299 (work run after each); export all | 300 reports (kind 0), values 0…299 in order; count 0. |
 | `c4_report_during_full_export_is_not_signalled` | Append 256; export; press 3040 ms | No LED signal. |
 | `c4_self_report_storage_full_is_signalled` | Append 712 (work run after each) | Storage-full bit set (finding 3). |
 | `c4_self_report_sets_pending_bit_until_exported` | Long press; export begin + abort; export begin + commit | Radio status bit 7 set after the report (one status update), still set after the abort, clear after the commit (S12). |
 | `c4_partial_export_keeps_pending_bit` | 300 reports (work run after each); one batch exported and committed; then the rest | Bit 7 set after the partial commit, clear once all are exported. |
+| `c4_three_pushes_in_the_window_cancel_the_report` | Uptime 100 s; long press; 2 s; 3 pushes (about 200 ms each); 3 more pushes; long press | Report, then a cancel record (kind 1) with the report's time; cancel LED once; the window closed: no second cancel, the next long press reports at once (Q13). |
+| `c4_pushes_spread_over_more_than_the_span_do_not_cancel` | Long press; 4 pushes 1.1 s apart; 2 quick pushes | No cancel while any 3 span more than 2 s; the last slow push and 2 quick ones cancel. |
+| `c4_pushes_after_the_window_do_nothing` | Long press; 30 s; 3 pushes | Only the report; no cancel LED. |
+| `c4_long_press_in_the_window_is_ignored` | Long press; 5 s; long press; 30 s; long press | 1 report and 1 LED signal after the second press; the third reports. |
+| `c4_pushes_without_a_report_do_nothing` | 3 pushes; long press | Nothing stored by the pushes, no window: the long press reports. |
+| `c4_the_reporting_press_is_not_a_push` | Long press; 2 pushes | No cancel (the press that made the report does not count). |
+| `c4_synthetic_report_opens_no_window` | Synthetic report; 3 pushes; long press | No cancel; the long press reports. |
+| `c4_cancel_after_the_report_was_read_out` | Long press; export + commit; 3 pushes | Bit 7 clear after the commit; then a cancel record with the report's time alone in the store, bit 7 set (S12). |
 | `c4_self_reports_in_flash_set_pending_bit_at_init` | One flush batch (64) in the store before `self_report_init()` | Bit 7 clear before init, set after it; count 64 (reports kept across a reboot). |
 | `c4_self_report_storage_init_failure_is_reported` | Flash page info `-EIO`; `self_report_init()` | `-EIO`; init fault. |
 | `c4_button_gpio_failure_keeps_storage_usable` | GPIO configure error on pin 20; init; append 5 | Init 0; 1 report. |
