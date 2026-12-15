@@ -71,6 +71,12 @@ fixes B8).
     heartbeats is a station outage (program not running, laptop asleep).
   - `resumed, no heartbeat for 3412 s`: before the next heartbeat after
     more than two intervals of wall-clock time without one.
+  - `file, log format 2, station <git commit>, host <name>, time zone
+    <name> UTC+01:00, <settings>[, continued from <file>]`: the first line
+    of every file (Q3). The station starts a new file
+    `dsa_YYYYMMDD_HHMM.log` at local midnight, between two messages; the
+    old file ends with `continued in <file>`. A session is all its files
+    in name order.
 
 ## Setup
 

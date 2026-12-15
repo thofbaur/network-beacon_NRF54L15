@@ -434,25 +434,72 @@ class MessageParser:
         return self._should_emit(text) or not text.strip()
 
 
+LOG_FORMAT_VERSION = 2  # S5: time stamps with ms and UTC offset; named in the station's file header (Q3)
+
+
 class LogOutput:
     """Timestamped parsed-message output, log format v2 (S5):
     `<local time with ms and UTC offset>,ID: <id>,<decoded line>`."""
 
-    def __init__(self, directory: Path, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, directory: Path, clock: Callable[[], float] = time.time, daily: bool = False) -> None:
         self.directory = directory
-        self.clock = clock  # for messages without an arrival time
-        self.path = directory / f"dsa_{datetime.now().strftime('%Y%m%d_%H%M')}.log"
+        self.clock = clock  # for messages without an arrival time, the file name and the date
+        self.daily = daily
+        self.path = self._name()
         self._file = None
+        self._date = None  # local date of the open file (daily)
+        self._switching = False
+        # Daily files (Release 2.0, Q3; the station): `opened(previous)` runs
+        # after a file is opened (previous: the file it continues, or None),
+        # `closing(next)` before a file is closed for the next day. Both may
+        # write messages; they go into the file just opened / still open.
+        self.opened: Optional[Callable[[Optional[Path]], None]] = None
+        self.closing: Optional[Callable[[Path], None]] = None
+
+    def _name(self) -> Path:
+        return self.directory / f"dsa_{datetime.fromtimestamp(self.clock()).strftime('%Y%m%d_%H%M')}.log"
+
+    def _today(self):
+        return datetime.fromtimestamp(self.clock()).date()
 
     def open(self) -> None:
         # A new output folder (e.g. --output-dir for a new day in the field)
         # is created rather than ending the logger before it logged anything.
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._file = self.path.open("a", encoding="utf-8", newline="\n")
+        self._date = self._today()
+        self._run_hook(self.opened, None)
+
+    def _run_hook(self, hook, argument) -> None:
+        if hook is None:
+            return
+        self._switching = True
+        try:
+            hook(argument)
+        finally:
+            self._switching = False
+
+    def _switch_if_new_day(self) -> None:
+        """Daily files (Q3): a new file once the local date changed. Called
+        before a message is written, so a switch always falls between two
+        messages and the caller's sync after the write covers the new file."""
+        if not self.daily or self._switching or self._today() == self._date:
+            return
+        previous, following = self.path, self._name()
+        if following == previous:
+            return
+        self._run_hook(self.closing, following)
+        self.sync()
+        self._file.close()
+        self.path = following
+        self._file = self.path.open("a", encoding="utf-8", newline="\n")
+        self._date = self._today()
+        self._run_hook(self.opened, previous)
 
     def write_message(self, message: ParsedMessage) -> None:
         if self._file is None:
             raise RuntimeError("Log output is not open.")
+        self._switch_if_new_day()
 
         timestamp = format_timestamp(message.received_at if message.received_at is not None else self.clock())
         for line in message.output_lines:

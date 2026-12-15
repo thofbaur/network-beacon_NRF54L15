@@ -40,6 +40,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -59,6 +60,7 @@ from dsa_logger import (  # noqa: E402 - path set above
     DSA_NUS_FLAG_SELF_REPORT_V2,
     DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE,
     DSA_NUS_FLAGS,
+    LOG_FORMAT_VERSION,
     LogOutput,
     ParsedMessage,
     parse_payload,
@@ -160,6 +162,34 @@ def station_version() -> str:
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else "unknown"
+
+
+def time_zone_text(now: Optional[datetime] = None) -> str:
+    """`<zone name> UTC+01:00` of the laptop at this moment (Q3)."""
+    now = (now or datetime.now()).astimezone()
+    offset = now.strftime("%z")
+    return f"{now.tzname()} UTC{offset[:3]}:{offset[3:]}"
+
+
+def file_header(version: str, settings: str, previous: Optional[Path] = None) -> str:
+    """The first station line of every log file (Q3): log format, station
+    version, host, time zone, settings, and the file it continues."""
+    text = (f"file, log format {LOG_FORMAT_VERSION}, station {version}, host {socket.gethostname()}, "
+            f"time zone {time_zone_text()}, {settings}")
+    return text + (f", continued from {previous.name}" if previous is not None else "")
+
+
+def daily_log(folder: Path, settings: Callable[[], str], version: Optional[str] = None,
+              clock: Callable[[], float] = time.time) -> LogOutput:
+    """The station's log (Q3): a new file at local midnight, each starting
+    with `Station: file, ...`; the old one ends with `Station: continued
+    in <file>`. `settings` gives the current settings for the header.
+    Call open() as usual."""
+    output = LogOutput(folder, clock=clock, daily=True)
+    version = station_version() if version is None else version
+    output.opened = lambda previous: log_station(output, file_header(version, settings(), previous))
+    output.closing = lambda following: log_station(output, f"continued in {following.name}")
+    return output
 
 
 def ntp_query(server: str = NTP_SERVER, port: int = NTP_PORT, timeout: float = NTP_TIMEOUT_S,
@@ -832,15 +862,18 @@ def console(text: str) -> None:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    output = LogOutput(args.output_dir)
+    names = args.name or DEFAULT_NAMES
+    version = station_version()
+    settings = (f"level {args.level}, target {'any' if args.target is None else args.target}, "
+                f"types {','.join(names)}, parallel {args.parallel}, "
+                f"readouts {'unlimited' if args.readouts is None else args.readouts}")
+    output = daily_log(args.output_dir, lambda: settings, version)
     output.open()
     state = BeaconStateStore(args.output_dir)
     state.load()
-    console(f"Logging to {output.path}, beacon states in {state.path} ({len(state.rows)} known)")
-    names = args.name or DEFAULT_NAMES
-    log_station(output, f"start, version {station_version()}, level {args.level}, "
-                        f"target {'any' if args.target is None else args.target}, types {','.join(names)}, "
-                        f"parallel {args.parallel}, readouts {'unlimited' if args.readouts is None else args.readouts}")
+    console(f"Logging to {output.path} (a new file every day), beacon states in {state.path} "
+            f"({len(state.rows)} known)")
+    log_station(output, f"start, version {version}, {settings}")
     clock = ClockCheck(output, args.ntp_server, report=console)
     heartbeat = Heartbeat(output, report=console)
     reason = "error"

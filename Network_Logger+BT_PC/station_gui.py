@@ -670,13 +670,19 @@ def make_command(output_dir: Path, key_file: Path,
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    output = ds.LogOutput(args.output_dir)
-    output.open()
+    settings = Settings(level=args.level, parallel=args.parallel)
+    holder: list[StationController] = []
+    version = ds.station_version()
+    # Q3: a new file every day; its header has the settings at that moment.
+    output = ds.daily_log(args.output_dir, lambda: (holder[0].settings if holder else settings).text(), version)
     state = ds.BeaconStateStore(args.output_dir)
     state.load()
-    print(f"Logging to {output.path}, beacon states in {state.path} ({len(state.rows)} known)")
-    controller = StationController(output, state, Settings(level=args.level, parallel=args.parallel))
-    controller.log(f"open, version {ds.station_version()}, {controller.settings.text()} (stopped)")
+    controller = StationController(output, state, settings)
+    holder.append(controller)
+    output.open()
+    print(f"Logging to {output.path} (a new file every day), beacon states in {state.path} "
+          f"({len(state.rows)} known)")
+    controller.log(f"open, version {version}, {controller.settings.text()} (stopped)")
     controller.clock_check = ds.ClockCheck(output, args.ntp_server)
     controller.heartbeat = ds.Heartbeat(output, controller.heartbeat_state)
     controller.command = make_command(args.output_dir, args.key_file, controller.beacon_views)

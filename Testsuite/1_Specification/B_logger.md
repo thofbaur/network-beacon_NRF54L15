@@ -122,6 +122,9 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b4_timestamp_is_wall_clock` | Clock fixed at 2026-08-15 22:00:01.250, messages without arrival time | File `dsa_20260815_2200.log`, lines start `2026-08-15T22:00:01.250<local offset>,ID: 48,`. |
 | `test_b4_timestamp_round_trips_through_the_summer_time_end` | `format_timestamp()` at 5 instants from 30 min before to 1 h after 2026-10-25 01:00 UTC (end of summer time in Europe) | The local-time stamp with offset; parsed back the same instant within 1 ms; 30 min before and after give different stamps. |
 | `test_b4_arrival_time_is_written_not_the_write_time` | Status frame fed with arrival time 14:03:25.123, written with the clock 5 s later | `received_at` set; the line carries 14:03:25.123. |
+| `test_b4_daily_switch_at_local_midnight` | `daily`, clock 23:59:30 → 23:59:59 → 00:00:20, hooks writing lines | Q3: `dsa_20261215_2359.log`, then `dsa_20261216_0000.log`; hooks `opened(None)`, `closing(next)`, `opened(previous)`; every message once, in the file of its write; the line after midnight keeps its arrival time 23:59:59.900. |
+| `test_b4_daily_sync_covers_the_new_file` | Switch inside a write, then the caller's sync | The old file synced at the switch, the caller's sync on the new file. |
+| `test_b4_without_daily_no_switch` | No `daily`, write after midnight | One file (UART logger unchanged); `LOG_FORMAT_VERSION` 2. |
 
 ---
 
@@ -286,5 +289,8 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_heartbeat_repeats_until_cancelled` | Interval 0.05 s for 0.18 s | 3–5 lines, none after cancel. |
 | `test_b7_heartbeat_write_failure_is_reported_and_retried` | The first write fails | Reported on the console, the next beat is written. |
 | `test_b7_heartbeat_counts_in_the_cli_loop` | `run_station` with a failed connect and one readout, parallel 2 | State `running, links 0/2`; `readouts 1, contacts 5, connection failures 1`. |
+| `test_b7_file_header` | `file_header` with a fixed host; with a previous file; `time_zone_text` at UTC+1 | Q3: `file, log format 2, station abc1234, host STATION-LAPTOP, time zone … UTC+hh:mm, <settings>`; `, continued from <file>`; `UTC+01:00`. |
+| `test_b7_daily_log_switches_with_header_and_continued_lines` | `daily_log` across midnight, settings changed before it | Old file: header with the old settings, lines, `continued in <new>`; new file: header with the new settings and `continued from <old>`. |
+| `test_b7_gui_log_file_follows_the_switch` | Controller with a daily log across midnight | The snapshot's `log_file` names the new file. |
 | `test_b7_gui_heartbeat_state` | Controller stopped; running with a scanner error | `stopped, links 0/3, in range 0`; `running, …, scanner error: …`. |
 | `test_b7_messages_carry_their_arrival_time` | A readout with a clock that advances on every reading | Every message has `received_at`, one reading each, in arrival order (S5: stamped in the callback, not at the write). |

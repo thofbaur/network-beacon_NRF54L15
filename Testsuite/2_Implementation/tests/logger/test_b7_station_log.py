@@ -101,14 +101,16 @@ def test_b7_cli_logs_start_and_readout_limit(st, monkeypatch, tmp_path):
     code, lines = run_main(st, monkeypatch, tmp_path, ["--level", "2", "--target", "44", "--readouts", "2",
                                                        "--parallel", "1"], done)
     assert code == 0
-    assert re.fullmatch(r"start, version \S+, level 2, target 44, types DSA,DSL, parallel 1, readouts 2", lines[0])
+    assert re.fullmatch(r"file, log format 2, station \S+, host \S+, time zone .+ UTC[+-]\d\d:\d\d, level 2, "
+                        r"target 44, types DSA,DSL, parallel 1, readouts 2", lines[0]), lines[0]
+    assert re.fullmatch(r"start, version \S+, level 2, target 44, types DSA,DSL, parallel 1, readouts 2", lines[1])
     assert any(line.startswith("clock ") for line in lines), "S14: a clock check at start"
     assert lines[-1] == "stop (readout limit reached)"
 
 
 def test_b7_cli_logs_no_beacon_ctrl_c_and_error(st, monkeypatch, tmp_path):
     _code, lines = run_main(st, monkeypatch, tmp_path / "a", [], [])
-    assert lines[0].endswith("target any, types DSA,DSL, parallel 3, readouts unlimited")
+    assert lines[0].startswith("file, ") and lines[1].endswith("target any, types DSA,DSL, parallel 3, readouts unlimited")
     assert lines[-1] == "stop (no beacon to read out)"
     _code, lines = run_main(st, monkeypatch, tmp_path / "b", [], KeyboardInterrupt())
     assert lines[-1] == "stop (Ctrl+C)"
@@ -491,3 +493,56 @@ def test_b7_gui_heartbeat_state(st, gui, tmp_path):
     ctl.start()
     ctl.scanner_error = "OSError('Bluetooth off')"
     assert ctl.heartbeat_state() == "running, links 0/3, in range 0, scanner error: OSError('Bluetooth off')"
+
+
+
+# --- Q3: file header and daily files ---------------------------------------------
+
+def test_b7_file_header(st, monkeypatch):
+    monkeypatch.setattr(st.socket, "gethostname", lambda: "STATION-LAPTOP")
+    text = st.file_header("abc1234", "level 3, types DSA,DSL")
+    assert re.fullmatch(r"file, log format 2, station abc1234, host STATION-LAPTOP, time zone .+ UTC[+-]\d\d:\d\d, "
+                        r"level 3, types DSA,DSL", text), text
+    assert st.file_header("abc1234", "x", st.Path("dsa_20261215_0713.log")).endswith(
+        ", continued from dsa_20261215_0713.log")
+    from datetime import datetime, timedelta, timezone as tz
+    assert st.time_zone_text(datetime(2026, 12, 15, 12, tzinfo=tz(timedelta(hours=1)))).endswith("UTC+01:00")
+
+
+def test_b7_daily_log_switches_with_header_and_continued_lines(st, tmp_path):
+    """Q3: the station's log starts every file with `Station: file, ...`
+    (settings of that moment) and ends a day with `continued in <file>`."""
+    from datetime import datetime
+
+    t = [datetime(2026, 12, 15, 23, 59, 0).timestamp()]
+    settings = ["level 3"]
+    out = st.daily_log(tmp_path, lambda: settings[0], "abc1234", clock=lambda: t[0])
+    out.open()
+    first = out.path
+    st.log_station(out, "alive, running")
+    settings[0] = "level 5"
+    t[0] = datetime(2026, 12, 16, 0, 0, 30).timestamp()
+    st.log_station(out, "alive, running")
+    out.close()
+
+    def texts(path):
+        return [STATION_LINE_RE.match(line).group(1) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    old, new = texts(first), texts(out.path)
+    assert old[0].startswith("file, log format 2, station abc1234,") and old[0].endswith("level 3")
+    assert old[1:] == ["alive, running", f"continued in {out.path.name}"]
+    assert new[0].endswith(f"level 5, continued from {first.name}") and new[1:] == ["alive, running"]
+
+
+def test_b7_gui_log_file_follows_the_switch(st, gui, tmp_path):
+    from datetime import datetime
+
+    t = [datetime(2026, 12, 15, 23, 59, 0).timestamp()]
+    out = st.daily_log(tmp_path, lambda: "level 3", "abc1234", clock=lambda: t[0])
+    ctl = gui.StationController(out, st.BeaconStateStore(tmp_path), gui.Settings())
+    out.open()
+    before = ctl.snapshot()["log_file"]
+    t[0] = datetime(2026, 12, 16, 0, 0, 30).timestamp()
+    ctl.log("start, level 3")
+    out.close()
+    assert before.endswith("dsa_20261215_2359.log") and ctl.snapshot()["log_file"].endswith("dsa_20261216_0000.log")

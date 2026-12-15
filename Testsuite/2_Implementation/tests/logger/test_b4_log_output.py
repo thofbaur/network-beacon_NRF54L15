@@ -147,3 +147,81 @@ def test_b4_arrival_time_is_written_not_the_write_time(log, tmp_path):
     out.write_message(message)
     out.close()
     assert out.path.read_text(encoding="utf-8") == local_prefix(arrival) + ",ID: 48,Status: 0\n"
+
+
+# --- Q3: daily files (the station) ------------------------------------------------
+
+def local_epoch(*fields):
+    return real_datetime(*fields).timestamp()
+
+
+class Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def message(log, beacon, line, at):
+    return log.ParsedMessage(beacon, 0, "TEST", b"", (line,), at)
+
+
+def test_b4_daily_switch_at_local_midnight(log, tmp_path):
+    """Q3: with `daily`, the first message after local midnight goes into a
+    new file named after the switch; the hooks write the end of the old and
+    the head of the new file; no message is lost or doubled."""
+    clock = Clock(local_epoch(2026, 12, 15, 23, 59, 30))
+    out = log.LogOutput(tmp_path, clock=clock, daily=True)
+    events = []
+    out.opened = lambda prev: (events.append(("opened", prev and prev.name)),
+                               out.write_message(message(log, "Station", "head", clock())))
+    out.closing = lambda nxt: (events.append(("closing", nxt.name)),
+                               out.write_message(message(log, "Station", f"to {nxt.name}", clock())))
+    out.open()
+    first = out.path
+    out.write_message(message(log, "7", "before", clock()))
+    out.sync()
+    clock.t = local_epoch(2026, 12, 15, 23, 59, 59)
+    out.write_message(message(log, "7", "same day", clock()))
+    clock.t = local_epoch(2026, 12, 16, 0, 0, 20)
+    out.write_message(message(log, "7", "after", local_epoch(2026, 12, 15, 23, 59, 59) + 0.9))
+    out.sync()
+    out.close()
+    assert first.name == "dsa_20261215_2359.log" and out.path.name == "dsa_20261216_0000.log"
+    assert events == [("opened", None), ("closing", "dsa_20261216_0000.log"), ("opened", "dsa_20261215_2359.log")]
+    old = [line.split(",", 2)[2] for line in first.read_text(encoding="utf-8").splitlines()]
+    new = [line.split(",", 2)[2] for line in out.path.read_text(encoding="utf-8").splitlines()]
+    assert old == ["head", "before", "same day", "to dsa_20261216_0000.log"]
+    assert new == ["head", "after"]
+    assert new and out.path.read_text(encoding="utf-8").splitlines()[1].startswith("2026-12-15T23:59:59.900"), \
+        "the line keeps its arrival time"
+
+
+def test_b4_daily_sync_covers_the_new_file(log, tmp_path, monkeypatch):
+    """Q3: the switch happens inside write_message, so the caller's sync
+    after it (the station's ack follows it) syncs the new file."""
+    clock = Clock(local_epoch(2026, 12, 15, 23, 59, 0))
+    out = log.LogOutput(tmp_path, clock=clock, daily=True)
+    out.open()
+    synced = []
+    real_fsync = log.os.fsync
+    monkeypatch.setattr(log.os, "fsync", lambda fd: synced.append(fd) or real_fsync(fd))
+    clock.t = local_epoch(2026, 12, 16, 0, 1, 0)
+    out.write_message(message(log, "7", "batch", clock()))
+    fd_new = out._file.fileno()
+    out.sync()
+    out.close()
+    assert synced[-1] == fd_new and len(synced) == 2, "old file synced at the switch, new file by the caller"
+
+
+def test_b4_without_daily_no_switch(log, tmp_path):
+    """The UART logger (no `daily`) keeps one file across midnight."""
+    clock = Clock(local_epoch(2026, 12, 15, 23, 59, 0))
+    out = log.LogOutput(tmp_path, clock=clock)
+    out.open()
+    clock.t = local_epoch(2026, 12, 16, 0, 1, 0)
+    out.write_message(message(log, "7", "after", clock()))
+    out.close()
+    assert [p.name for p in tmp_path.iterdir()] == ["dsa_20261215_2359.log"]
+    assert log.LOG_FORMAT_VERSION == 2

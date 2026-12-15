@@ -752,3 +752,26 @@ Decision:
   is unchanged, its completeness is in the Q1 counts. Resyncs, discarded
   bytes and sequence gaps of the original Q2 belonged to the UART path.
 - Tests: B7 (host).
+
+## 2026-12-15: Daily Log Files With A Header (Q3); Early Watchdog Parked (B5)
+
+Context: a station session in the field runs for weeks into one file;
+nothing in a file says which station version, host and time zone wrote it.
+Separately, a 32 kHz crystal that does not start at power-on hangs the boot
+in `mpsl_init()` before the watchdog runs (B5 analysis 2026-12-03).
+
+Decision:
+
+- Q3: the station (`LogOutput(daily=True)`, the UART logger unchanged)
+  opens a new file at local midnight, only between two messages, so every
+  ack still follows the sync of its batch. Every file starts with
+  `Station: file, log format 2, station <version>, host <name>, time zone
+  <name> UTC±hh:mm, <settings>[, continued from <file>]`; a day's file
+  ends with `Station: continued in <file>`. The host name is in the
+  header (decided). Port and baud are UART only; backup is S15.
+- B5: the early watchdog is parked. No failed start was seen, the DK runs
+  the same crystal at the same 17 pF, a tag that does not start is visible
+  and loses no recorded data. The power cycles before the release decide:
+  one failed start → start the watchdog through its registers before MPSL
+  (the Zephyr driver initialises after it); none → closed.
+- Tests: B4, B7.
