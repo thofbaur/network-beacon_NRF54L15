@@ -91,6 +91,8 @@ NTP_TIMEOUT_S = 5.0
 NTP_EPOCH_OFFSET_S = 2208988800  # 1900-01-01 to 1970-01-01
 CLOCK_CHECK_INTERVAL_S = 3600.0
 CLOCK_WARN_S = 1.0
+HEARTBEAT_INTERVAL_S = 60.0  # S8: a `Station: alive` line every minute, always
+PLAIN_RESETS = ("power-on", "pin")  # resets that need no check (Q2; the GUI's rule)
 
 
 @dataclass(frozen=True)
@@ -239,6 +241,57 @@ class ClockCheck:
             await asyncio.sleep(self.interval_s)
 
 
+class Heartbeat:
+    """S8: a `Station: alive, <state>, readouts N, contacts N, connection
+    failures N` line every `interval_s`, always (counts since the previous
+    line). A gap without these lines is a station outage, not "no beacon
+    read out". `state` gives the state text of the entry point (command
+    line: `running, links 1/3`; GUI: mode, links, beacons in range). More
+    than two intervals of wall-clock time since the last line (laptop
+    asleep, process hung) first gives `Station: resumed, no heartbeat for
+    N s`; wall clock, because whether the monotonic clock counts a sleeping
+    laptop depends on the platform."""
+
+    def __init__(self, output: LogOutput, state: Callable[[], str] = lambda: "running",
+                 interval_s: float = HEARTBEAT_INTERVAL_S, wall: Callable[[], float] = time.time,
+                 report: Callable[[str], None] = print) -> None:
+        self.output = output
+        self.state = state
+        self.interval_s = interval_s
+        self.wall = wall
+        self.report = report
+        self.readouts = 0
+        self.contacts = 0
+        self.failures = 0
+        self.last: Optional[float] = None  # wall time of the last line
+
+    def record(self, result: "ReadoutResult") -> None:
+        self.readouts += 1
+        self.contacts += result.contacts
+
+    def failure(self) -> None:
+        self.failures += 1
+
+    def beat(self) -> None:
+        now = self.wall()
+        if self.last is not None and now - self.last > 2 * self.interval_s:
+            log_station(self.output, f"resumed, no heartbeat for {now - self.last:.0f} s")
+        log_station(self.output, f"alive, {self.state()}, readouts {self.readouts}, contacts {self.contacts}, "
+                                 f"connection failures {self.failures}")
+        self.readouts = self.contacts = self.failures = 0
+        self.last = now
+
+    async def run(self) -> None:
+        """A line now and then every interval, until cancelled. A failed
+        write (e.g. disk) is reported and tried again at the next beat."""
+        while True:
+            try:
+                self.beat()
+            except (OSError, RuntimeError) as exc:
+                self.report(f"Error writing the heartbeat: {exc}")
+            await asyncio.sleep(self.interval_s)
+
+
 def ack(flag: int, count: int) -> bytes:
     return bytes([ACK_MAGIC, flag, count])
 
@@ -278,7 +331,34 @@ class ReadoutResult:
             return "link lost"
         return "stopped"
 
-    def summary(self) -> str:
+    def problems(self, previous_boot: Optional[int] = None) -> list[str]:
+        """What the operator should check after this readout (Q2); empty
+        when it is clean. `previous_boot`: the beacon's boot count from its
+        last readout (Last_Beacon_State.log); a reset other than power-on
+        or pin is reported only on the first readout of a new boot."""
+        out = []
+        if not self.finished:
+            out.append(f"not finished ({self.end})")
+        elif self.reported_contacts is not None and self.contacts < self.reported_contacts:
+            # More than reported is normal: contacts recorded during the readout are sent too.
+            out.append(f"{self.reported_contacts - self.contacts} contacts fewer than reported")
+        if self.rejected:
+            out.append(f"{self.rejected} invalid notifications")
+        if self.unacked:
+            out.append(f"{self.unacked} batches without ack")
+        if self.discarded:
+            out.append(f"{self.discarded} contacts discarded")
+        cause = reset_name(self.reset_cause)
+        if cause and cause not in PLAIN_RESETS and self.boot_count != previous_boot:
+            out.append(f"reset {cause}")
+        return out
+
+    def verdict(self, previous_boot: Optional[int] = None) -> str:
+        """`OK` or `CHECK: <reasons>` (Q2)."""
+        found = self.problems(previous_boot)
+        return f"CHECK: {'; '.join(found)}" if found else "OK"
+
+    def summary(self, previous_boot: Optional[int] = None) -> str:
         end = self.end
         parts = [f"ID {self.beacon_id}: {self.contacts} contacts"]
         if self.reported_contacts is not None:
@@ -295,7 +375,26 @@ class ReadoutResult:
             parts.append(f"{self.rejected} invalid notifications rejected")
         if self.unacked:
             parts.append(f"{self.unacked} batch logged without ack (sent again next time)")
+        parts.append(self.verdict(previous_boot))
         return ", ".join(parts)
+
+
+def reset_name(reset_cause: Optional[str]) -> str:
+    """`3 (watchdog)` -> `watchdog`; '' without header v2."""
+    if not reset_cause:
+        return ""
+    if "(" in reset_cause and reset_cause.endswith(")"):
+        return reset_cause[reset_cause.index("(") + 1:-1]
+    return reset_cause
+
+
+def previous_boot(state: Optional["BeaconStateStore"], beacon_id: int) -> Optional[int]:
+    """The boot count of the beacon's last readout in the state file; None
+    if unknown. Read before record_readout overwrites it (Q2)."""
+    if state is None:
+        return None
+    value = state.rows.get(beacon_id, {}).get("boot_count", "")
+    return int(value) if value.isdigit() else None
 
 
 class Link:
@@ -620,7 +719,8 @@ async def run_station(output: LogOutput, level: int = DEFAULT_LEVEL, target: Opt
                       scan_timeout: Optional[float] = None, link_factory: Callable = BleakLink,
                       scanner_factory: Optional[Callable] = None,
                       report: Callable[[str], None] = print, parallel: int = 1,
-                      state: Optional[BeaconStateStore] = None) -> list[ReadoutResult]:
+                      state: Optional[BeaconStateStore] = None,
+                      heartbeat: Optional[Heartbeat] = None) -> list[ReadoutResult]:
     """Read out beacons, up to `parallel` at the same time (S23), until
     `readouts` readouts have finished (None: until stopped), or no beacon to
     read was seen for `scan_timeout` seconds while none was being read.
@@ -632,12 +732,16 @@ async def run_station(output: LogOutput, level: int = DEFAULT_LEVEL, target: Opt
     written and synced in one step of the event loop, so lines of different
     beacons interleave only between batches, every line carries its ID, and
     every ack follows the sync of its own batch. With `state`, every
-    advertisement and every readout goes into Last_Beacon_State.log."""
+    advertisement and every readout goes into Last_Beacon_State.log. With
+    `heartbeat` (S8), readouts and failed connections are counted into it
+    and it shows the links in use."""
     if parallel < 1:
         raise ValueError("parallel must be at least 1")
     results: list[ReadoutResult] = []
     active: dict[int, asyncio.Task] = {}
     ended = 0  # readouts that ended, in any way
+    if heartbeat is not None:
+        heartbeat.state = lambda: f"running, links {len(active)}/{parallel}"
 
     def finished() -> int:
         return sum(r.finished for r in results)
@@ -651,15 +755,20 @@ async def run_station(output: LogOutput, level: int = DEFAULT_LEVEL, target: Opt
             report(f"ID {advert.beacon_id}: connection failed ({exc!r:.120})")
             if state is not None:
                 state.record_failure(advert)
+            if heartbeat is not None:
+                heartbeat.failure()
             await asyncio.sleep(RETRY_DELAY_S)  # holds the link: no instant retry
             return
         finally:
             active.pop(advert.beacon_id, None)
             ended += 1
         results.append(result)
+        if heartbeat is not None:
+            heartbeat.record(result)
+        boot = previous_boot(state, advert.beacon_id)
         if state is not None:
             state.record_readout(advert, result)
-        report(result.summary())
+        report(result.summary(boot))
 
     try:
         while readouts is None or finished() < readouts:
@@ -716,28 +825,35 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def console(text: str) -> None:
+    """A console line of the command-line station, with the time (Q2)."""
+    print(f"{time.strftime('%H:%M:%S')} {text}")
+
+
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     output = LogOutput(args.output_dir)
     output.open()
     state = BeaconStateStore(args.output_dir)
     state.load()
-    print(f"Logging to {output.path}, beacon states in {state.path} ({len(state.rows)} known)")
+    console(f"Logging to {output.path}, beacon states in {state.path} ({len(state.rows)} known)")
     names = args.name or DEFAULT_NAMES
     log_station(output, f"start, version {station_version()}, level {args.level}, "
                         f"target {'any' if args.target is None else args.target}, types {','.join(names)}, "
                         f"parallel {args.parallel}, readouts {'unlimited' if args.readouts is None else args.readouts}")
-    clock = ClockCheck(output, args.ntp_server)
+    clock = ClockCheck(output, args.ntp_server, report=console)
+    heartbeat = Heartbeat(output, report=console)
     reason = "error"
 
     async def session() -> list[ReadoutResult]:
-        checking = asyncio.create_task(clock.run())
+        background = [asyncio.create_task(clock.run()), asyncio.create_task(heartbeat.run())]
         try:
             return await run_station(output, args.level, args.target, names, args.readouts,
-                                     parallel=args.parallel, state=state)
+                                     report=console, parallel=args.parallel, state=state, heartbeat=heartbeat)
         finally:
-            checking.cancel()
-            await asyncio.gather(checking, return_exceptions=True)
+            for task in background:
+                task.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
 
     try:
         results = asyncio.run(session())

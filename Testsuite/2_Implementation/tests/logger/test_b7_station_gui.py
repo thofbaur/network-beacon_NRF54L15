@@ -531,7 +531,7 @@ def test_b7_controller_stop_after_current_finishes_the_running_readouts(st, gui,
         hearing.cancel()
         assert set(lab.order) == running, "no readout started after the stop"
         texts = [t for _time, t in lab.ctl.finished]
-        assert len(texts) == 2 and all(t.endswith("finished") for t in texts)
+        assert len(texts) == 2 and all(t.endswith("finished, OK") for t in texts)
         assert all(lab.state.rows[i]["result"] == "finished" for i in running)
 
     run(lab, scenario)
@@ -564,7 +564,7 @@ def test_b7_controller_retries_a_failed_connection_later(st, gui, tmp_path):
         await until(lambda: len(lab.ctl.finished) == 2)
         hearing.cancel()
         texts = [t for _time, t in lab.ctl.finished]  # newest first
-        assert "connection failed" in texts[1] and texts[0].endswith("finished") and lab.order == [1]
+        assert "connection failed" in texts[1] and texts[0].endswith("finished, OK") and lab.order == [1]
 
     run(lab, scenario)
 

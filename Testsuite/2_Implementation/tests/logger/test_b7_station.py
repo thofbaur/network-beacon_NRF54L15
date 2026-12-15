@@ -333,7 +333,7 @@ def test_b7_summary_line(st):
     result, _out = run_readout(st, link)
     text = result.summary()
     assert text.startswith("ID 48: 3 contacts, of 3 reported, 2 self-reports, 0 cancelled, 1 eco sessions")
-    assert text.endswith("finished")
+    assert text.endswith("finished, OK")
 
 
 # --- scan and station loop -------------------------------------------------

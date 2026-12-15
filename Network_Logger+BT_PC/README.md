@@ -63,6 +63,14 @@ fixes B8).
     period is visible. Above 1 s, or without an answer, the console and
     the GUI warn. `--ntp-server` chooses another server; the request is
     one UDP packet to port 123.
+  - `alive, running, links 1/3, readouts 2, contacts 9624, connection
+    failures 0`: the heartbeat (S8), every 60 s, always; the counts are
+    those since the previous heartbeat. The GUI writes `stopped |
+    running | stopping, links 1/3, in range 42` and, if any, `, scanner
+    error: …`, also while stopped. A gap of more than about 2 min between
+    heartbeats is a station outage (program not running, laptop asleep).
+  - `resumed, no heartbeat for 3412 s`: before the next heartbeat after
+    more than two intervals of wall-clock time without one.
 
 ## Setup
 
@@ -149,8 +157,16 @@ python dsa_station.py --ntp-server ptbtime1.ptb.de   # another time server for t
 ```
 
 Stop with Ctrl+C at any time; every acknowledged batch is already on the
-disk. The console prints one summary line per readout, for example
-`ID 48: 4 812 contacts, of 4 812 reported, 3 self-reports, 0 eco sessions, 4.1 s, finished`.
+disk. The console prints one summary line per readout, with the time,
+for example
+`14:03:25 ID 48: 4812 contacts, of 4812 reported, 3 self-reports, 0 cancelled, 0 eco sessions, 4.1 s, finished, OK`.
+The line ends with a verdict (Release 2.0, Q2): `OK`, or `CHECK:
+<reasons>` with `not finished (<end>)`, `N contacts fewer than reported`
+(a finished readout; more than reported is normal), `N invalid
+notifications`, `N batches without ack`, `N contacts discarded`, or
+`reset <cause>` for a reset other than power-on or pin, on the first
+readout of a new boot only (boot count from `Last_Beacon_State.log`). The
+GUI marks such readouts in its list and counts them for the last 10 min.
 
 ## Laptop settings
 

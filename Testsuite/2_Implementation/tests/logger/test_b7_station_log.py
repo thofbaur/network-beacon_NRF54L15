@@ -261,3 +261,233 @@ def test_b7_clock_check_repeats_every_interval(st):
     asyncio.run(scenario())
     assert 3 <= len(calls) <= 5, calls
     assert st.CLOCK_CHECK_INTERVAL_S == 3600 and st.CLOCK_WARN_S == 1.0
+
+
+def test_b7_cli_logs_heartbeat_and_console_time(st, monkeypatch, tmp_path, capsys):
+    """S8: the command-line station writes a heartbeat at start; Q2: every
+    console line starts with the time."""
+    _code, lines = run_main(st, monkeypatch, tmp_path, [], [])
+    assert any(re.fullmatch(r"alive, running, readouts 0, contacts 0, connection failures 0", line)
+               for line in lines), lines
+    printed = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    timed = [line for line in printed if re.match(r"^\d{2}:\d{2}:\d{2} ", line)]
+    assert timed, printed
+    st.console("Reading ID 7")
+    assert re.fullmatch(r"\d{2}:\d{2}:\d{2} Reading ID 7", capsys.readouterr().out.strip())
+
+
+# --- Q2: verdict of a readout ----------------------------------------------------
+
+def clean(st, **kw):
+    fields = dict(contacts=10, reported_contacts=10, finished=True, firmware="2.0.0", param_set=1,
+                  boot_count=4, reset_cause="1 (power-on)", discarded=0, address="C4:12:34:56:78:9A")
+    fields.update(kw)
+    return st.ReadoutResult(48, **fields)
+
+
+def test_b7_verdict_ok_for_a_clean_readout(st):
+    r = clean(st)
+    assert r.problems() == [] and r.verdict() == "OK" and r.summary().endswith(", OK")
+    assert clean(st, contacts=12).verdict() == "OK", "more than reported: recorded during the readout"
+    assert st.ReadoutResult(5, finished=True).verdict() == "OK", "firmware 1.x: no header v2"
+
+
+@pytest.mark.parametrize("kw, reason", [
+    ({"finished": False, "idle_timeout": True}, "not finished (idle timeout)"),
+    ({"finished": False, "disconnected_by_beacon": True}, "not finished (link lost)"),
+    ({"finished": False}, "not finished (stopped)"),
+    ({"contacts": 7}, "3 contacts fewer than reported"),
+    ({"rejected": 2}, "2 invalid notifications"),
+    ({"unacked": 1}, "1 batches without ack"),
+    ({"discarded": 500}, "500 contacts discarded"),
+    ({"reset_cause": "3 (watchdog)"}, "reset watchdog"),
+    ({"reset_cause": "4 (software)"}, "reset software"),
+    ({"reset_cause": "6 (brownout)"}, "reset brownout"),
+])
+def test_b7_verdict_reasons(st, kw, reason):
+    r = clean(st, **kw)
+    assert r.problems() == [reason]
+    assert r.summary().endswith(f", CHECK: {reason}")
+
+
+def test_b7_verdict_not_finished_skips_the_contact_comparison(st):
+    assert clean(st, finished=False, contacts=3).problems() == ["not finished (stopped)"]
+
+
+def test_b7_verdict_joins_several_reasons(st):
+    r = clean(st, rejected=1, discarded=5)
+    assert r.verdict() == "CHECK: 1 invalid notifications; 5 contacts discarded"
+
+
+def test_b7_verdict_reset_only_on_a_new_boot(st):
+    r = clean(st, reset_cause="3 (watchdog)", boot_count=4)
+    assert r.problems(previous_boot=3) == ["reset watchdog"]
+    assert r.problems(previous_boot=None) == ["reset watchdog"], "unknown beacon: report it"
+    assert r.problems(previous_boot=4) == [], "the same boot as the last readout"
+    assert clean(st, reset_cause="2 (pin)").problems(previous_boot=1) == []
+
+
+def test_b7_previous_boot_from_the_state_file(st, tmp_path):
+    store = st.BeaconStateStore(tmp_path)
+    assert st.previous_boot(None, 48) is None and st.previous_boot(store, 48) is None
+    store.record_readout(st.Advert("DSA", 48, 0, 0x01, -60, None), clean(st, boot_count=9))
+    assert st.previous_boot(store, 48) == 9
+
+
+def test_b7_cli_loop_reports_reset_once_per_boot(st, tmp_path):
+    """Q2 in run_station: the watchdog reset is a CHECK at the first readout
+    of the boot only (boot count from Last_Beacon_State.log)."""
+    store = st.BeaconStateStore(tmp_path)
+    store.record_readout(st.Advert("DSA", 48, 0, 0x01, -60, None), clean(st, boot_count=3))
+    r = clean(st, reset_cause="3 (watchdog)")
+    first = r.summary(st.previous_boot(store, 48))
+    store.record_readout(st.Advert("DSA", 48, 0, 0x01, -60, None), r)
+    second = r.summary(st.previous_boot(store, 48))
+    assert first.endswith("CHECK: reset watchdog") and second.endswith(", OK")
+
+
+def test_b7_gui_marks_readouts_to_check(st, gui, tmp_path):
+    """Q2: the snapshot counts the readouts with CHECK of the last 10 min."""
+    out = Output()
+    ctl = gui.StationController(out, st.BeaconStateStore(tmp_path), gui.Settings())
+    ctl._ended(st.Advert("DSA", 1, 0, 0x01, -60, None), clean(st))
+    ctl._ended(st.Advert("DSA", 2, 0, 0x01, -60, None), clean(st, contacts=4))
+    finished = [text for _t, text in ctl.finished]
+    assert finished[0].endswith("CHECK: 6 contacts fewer than reported") and finished[1].endswith(", OK")
+    assert ctl.snapshot()["load"]["to_check_last_10_min"] == 1
+    page = (STATION_DIR / "station_gui.html").read_text(encoding="utf-8")
+    assert ", CHECK: " in page and "to_check_last_10_min" in page
+
+
+# --- S8: heartbeat -------------------------------------------------------------
+
+class WallClock:
+    def __init__(self, t=1_800_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def test_b7_heartbeat_line_and_counts(st):
+    """S8: `alive, <state>, readouts N, contacts N, connection failures N`,
+    counts since the previous line."""
+    out, wall = Output(), WallClock()
+    hb = st.Heartbeat(out, lambda: "running, links 1/3", wall=wall)
+    hb.beat()
+    hb.record(SimpleNamespace(contacts=100))
+    hb.record(SimpleNamespace(contacts=23))
+    hb.failure()
+    wall.t += 60
+    hb.beat()
+    wall.t += 60
+    hb.beat()
+    assert out.station() == [
+        "Station: alive, running, links 1/3, readouts 0, contacts 0, connection failures 0",
+        "Station: alive, running, links 1/3, readouts 2, contacts 123, connection failures 1",
+        "Station: alive, running, links 1/3, readouts 0, contacts 0, connection failures 0",
+    ]
+    assert out.syncs == 3, "each line is on the disk at once"
+    assert st.HEARTBEAT_INTERVAL_S == 60
+
+
+def test_b7_heartbeat_resumed_after_a_gap(st):
+    """S8: more than two intervals of wall-clock time without a line (laptop
+    asleep) first gives `resumed, no heartbeat for N s`."""
+    out, wall = Output(), WallClock()
+    hb = st.Heartbeat(out, wall=wall)
+    hb.beat()
+    wall.t += 120  # two intervals: late, but no gap yet
+    hb.beat()
+    wall.t += 3412
+    hb.beat()
+    assert out.station() == [
+        "Station: alive, running, readouts 0, contacts 0, connection failures 0",
+        "Station: alive, running, readouts 0, contacts 0, connection failures 0",
+        "Station: resumed, no heartbeat for 3412 s",
+        "Station: alive, running, readouts 0, contacts 0, connection failures 0",
+    ]
+
+
+def test_b7_heartbeat_repeats_until_cancelled(st):
+    out = Output()
+    hb = st.Heartbeat(out, interval_s=0.05)
+
+    async def scenario():
+        task = asyncio.create_task(hb.run())
+        await asyncio.sleep(0.18)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return len(out.station())
+
+    count = asyncio.run(scenario())
+    assert 3 <= count <= 5 and len(out.station()) == count, "no line after cancel"
+
+
+def test_b7_heartbeat_write_failure_is_reported_and_retried(st):
+    class Broken(Output):
+        fail = True
+
+        def write_message(self, message):
+            if Broken.fail:
+                Broken.fail = False
+                raise OSError("disk full")
+            super().write_message(message)
+
+    out, reports = Broken(), []
+    hb = st.Heartbeat(out, interval_s=0.03, report=reports.append)
+
+    async def scenario():
+        task = asyncio.create_task(hb.run())
+        await asyncio.sleep(0.08)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert reports == ["Error writing the heartbeat: disk full"] and out.station()
+
+
+def test_b7_heartbeat_counts_in_the_cli_loop(st, monkeypatch):
+    """S8: run_station counts its readouts and failed connections into the
+    heartbeat and shows its links."""
+    out = Output()
+    hb = st.Heartbeat(out)
+    results = [clean(st, contacts=5)]
+
+    class Link:
+        def __init__(self, device):
+            self.device = device
+
+        async def __aenter__(self):
+            if self.device == "bad":
+                raise OSError("connect failed")
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+    adverts = [st.Advert("DSA", 1, 0, 0x05, -60, "bad"), st.Advert("DSA", 2, 0, 0x05, -60, "good")]
+
+    async def fake_scan(*_a, **_kw):
+        return adverts.pop(0) if adverts else None
+
+    async def fake_read(link, advert, output, **_kw):
+        return results.pop(0)
+
+    monkeypatch.setattr(st, "scan_for_beacon", fake_scan)
+    monkeypatch.setattr(st, "read_beacon", fake_read)
+    monkeypatch.setattr(st, "RETRY_DELAY_S", 0.0)
+    asyncio.run(st.run_station(out, link_factory=Link, report=lambda _m: None, parallel=2, heartbeat=hb))
+    assert hb.state() == "running, links 0/2"
+    hb.beat()
+    assert out.station()[-1] == "Station: alive, running, links 0/2, readouts 1, contacts 5, connection failures 1"
+
+
+def test_b7_gui_heartbeat_state(st, gui, tmp_path):
+    """S8: the GUI's heartbeat names its mode (also while stopped), the
+    links, the beacons in range and a scanner error."""
+    ctl = gui.StationController(Output(), st.BeaconStateStore(tmp_path), gui.Settings())
+    assert ctl.heartbeat_state() == "stopped, links 0/3, in range 0"
+    ctl.start()
+    ctl.scanner_error = "OSError('Bluetooth off')"
+    assert ctl.heartbeat_state() == "running, links 0/3, in range 0, scanner error: OSError('Bluetooth off')"

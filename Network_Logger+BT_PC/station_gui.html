@@ -88,6 +88,7 @@ td.num, th.num { text-align: right; }
 ol.finished { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; font-size: 13px; }
 ol.finished li { padding: 4px 0; border-bottom: 1px solid var(--line); }
 ol.finished time { color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
+ol.finished li.check { color: var(--bad); background: var(--bad-soft); padding-left: 6px; }
 .alert { background: var(--bad-soft); color: var(--bad); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }
 .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
 .filters label { display: flex; align-items: center; gap: 6px; }
@@ -494,9 +495,12 @@ function render() {
   $("kpis").innerHTML = [
     [L.in_range, "beacons in range"], [L.to_read, "waiting to be read"], [`${L.links_busy} / ${L.links}`, "links busy"],
     [fmt(L.contacts_per_s_now), "contacts/s now"], [fmt(L.contacts_last_10_min), "contacts in the last 10 min"],
+    [fmt(L.to_check_last_10_min), "readouts to check (10 min)"],
   ].map(([v, l]) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
   $("range-sub").textContent = `${L.in_range} in range · ${L.to_read} to read`;
-  $("finished").innerHTML = snap.finished.map(([t, text]) => `<li><time>${esc(t)}</time>${esc(text)}</li>`).join("")
+  // Q2: a readout summary ending in `CHECK: <reasons>` is marked.
+  $("finished").innerHTML = snap.finished.map(([t, text]) =>
+    `<li${text.includes(", CHECK: ") ? ' class="check"' : ""}><time>${esc(t)}</time>${esc(text)}</li>`).join("")
     || `<li class="empty">None yet.</li>`;
   renderRange();
 }

@@ -272,4 +272,19 @@ Frames are built with `2_Implementation/lib/frames.py`. B1 feeds payloads direct
 | `test_b7_ntp_no_answer_is_an_oserror` | A socket that never answers, timeout 0.2 s | `OSError`. |
 | `test_b7_clock_check_lines_and_warning` | Answers 0.5 s, −1.5 s, timeout, unreachable | Lines `clock -0.500 s …`, `clock +1.500 s …`, `clock not checked (no answer …)`, `(unreachable …)`; warnings for the last three. |
 | `test_b7_clock_check_repeats_every_interval` | Interval 0.05 s for 0.18 s | 3–5 checks; production interval 3600 s, warning above 1 s. |
+| `test_b7_cli_logs_heartbeat_and_console_time` | `main` ending with no readout; `console()` | S8: an `alive, running, readouts 0, contacts 0, connection failures 0` line; Q2: console lines start with `HH:MM:SS`. |
+| `test_b7_verdict_ok_for_a_clean_readout` | Finished, contacts as reported (and more), power-on reset; a 1.x readout | Q2: no problems, `OK` at the end of the summary. |
+| `test_b7_verdict_reasons[...]` | Not finished (idle timeout, link lost, stopped), 3 contacts missing, rejected, unacked, discarded, watchdog / software / brownout reset | Q2: the one reason, summary ends `, CHECK: <reason>`. |
+| `test_b7_verdict_not_finished_skips_the_contact_comparison` | Not finished with fewer contacts | Only `not finished (stopped)`. |
+| `test_b7_verdict_joins_several_reasons` | Rejected and discarded | `CHECK: 1 invalid notifications; 5 contacts discarded`. |
+| `test_b7_verdict_reset_only_on_a_new_boot` | Watchdog reset, boot 4; previous boot 3, unknown, 4; pin reset | Reported for 3 and unknown, not for 4; pin never. |
+| `test_b7_previous_boot_from_the_state_file` | State store before and after a readout with boot 9 | None, then 9. |
+| `test_b7_cli_loop_reports_reset_once_per_boot` | Two readouts of the same watchdog boot | First `CHECK: reset watchdog`, second `OK`. |
+| `test_b7_gui_marks_readouts_to_check` | Controller: a clean readout and one with 6 contacts missing | Summaries end `OK` / `CHECK: …`; snapshot `to_check_last_10_min` 1; the page marks `, CHECK: `. |
+| `test_b7_heartbeat_line_and_counts` | Three beats 60 s apart, two readouts and a failure between the first two | S8: `alive, running, links 1/3, readouts N, contacts N, connection failures N`, counts reset per line, each line synced; interval 60 s. |
+| `test_b7_heartbeat_resumed_after_a_gap` | Beats after 120 s and after 3412 s | `resumed, no heartbeat for 3412 s` before the third line only. |
+| `test_b7_heartbeat_repeats_until_cancelled` | Interval 0.05 s for 0.18 s | 3–5 lines, none after cancel. |
+| `test_b7_heartbeat_write_failure_is_reported_and_retried` | The first write fails | Reported on the console, the next beat is written. |
+| `test_b7_heartbeat_counts_in_the_cli_loop` | `run_station` with a failed connect and one readout, parallel 2 | State `running, links 0/2`; `readouts 1, contacts 5, connection failures 1`. |
+| `test_b7_gui_heartbeat_state` | Controller stopped; running with a scanner error | `stopped, links 0/3, in range 0`; `running, …, scanner error: …`. |
 | `test_b7_messages_carry_their_arrival_time` | A readout with a clock that advances on every reading | Every message has `received_at`, one reading each, in arrival order (S5: stamped in the callback, not at the write). |

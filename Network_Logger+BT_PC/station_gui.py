@@ -158,7 +158,8 @@ class StationController:
         self.command_ended_at: dict[int, float] = {}
         self.retry_at: dict[int, float] = {}
         self.finished: deque[tuple[str, str]] = deque(maxlen=FINISHED_KEPT)
-        self.done: list[tuple[float, int]] = []  # (clock, contacts) of ended readouts, for the rate
+        # (clock, contacts, clean) of ended readouts: the rate and the readouts to check (Q2)
+        self.done: list[tuple[float, int, bool]] = []
         self.scanner_error: Optional[str] = None
         self.started_at: Optional[float] = None
         self._closed = asyncio.Event()
@@ -167,10 +168,29 @@ class StationController:
         self.command: Optional[dc.CommandController] = None
         # Laptop clock check (S14); set by main() / run_gui(), None in tests.
         self.clock_check: Optional[ds.ClockCheck] = None
+        # Heartbeat (S8); set by main(), None in tests of the readout alone.
+        self.heartbeat: Optional[ds.Heartbeat] = None
 
     def log(self, text: str) -> None:
         """A `Station: ...` line in the log (Q6)."""
         ds.log_station(self.output, text)
+
+    def heartbeat_state(self) -> str:
+        """The state in the heartbeat line (S8): mode, links, beacons in
+        range and a scanner error; written while stopped too."""
+        text = (f"{self.mode}, links {self.links_busy()}/{self.settings.parallel}, "
+                f"in range {len(self.in_range())}")
+        return text + (f", scanner error: {self.scanner_error}" if self.scanner_error else "")
+
+    def _ended(self, advert: ds.Advert, result: ds.ReadoutResult) -> None:
+        """A readout that delivered: state file, summary with verdict (Q2),
+        heartbeat counts (S8), rate."""
+        boot = ds.previous_boot(self.state, advert.beacon_id)
+        self.state.record_readout(advert, result)
+        self._note(result.summary(boot))
+        if self.heartbeat is not None:
+            self.heartbeat.record(result)
+        self.done.append((self.clock(), result.contacts, not result.problems(boot)))
 
     # ---- control --------------------------------------------------------
     def start(self) -> None:
@@ -340,20 +360,18 @@ class StationController:
                 result = await ds.read_beacon(link, advert, self.output, progress=progress)
         except asyncio.CancelledError:
             if a.result is not None:  # stopped now: what is acked is on the disk
-                self.state.record_readout(advert, a.result)
-                self._note(a.result.summary())
-                self.done.append((self.clock(), a.result.contacts))
+                self._ended(advert, a.result)
             else:
                 self._note(f"ID {advert.beacon_id}: stopped before the transfer started")
             raise
         except Exception as exc:  # noqa: BLE001 - bleak/OS errors; the beacon keeps its data
             self.state.record_failure(advert)
+            if self.heartbeat is not None:
+                self.heartbeat.failure()
             self.retry_at[advert.beacon_id] = self.clock() + self.retry_s
             self._note(f"ID {advert.beacon_id}: connection failed ({exc!r:.120}), retrying in {self.retry_s:g} s")
         else:
-            self.state.record_readout(advert, result)
-            self._note(result.summary())
-            self.done.append((self.clock(), result.contacts))
+            self._ended(advert, result)
         finally:
             self.active.pop(advert.beacon_id, None)
             self.ended_at[advert.beacon_id] = self.clock()
@@ -425,7 +443,8 @@ class StationController:
             "finished": list(self.finished)[:50],
             "load": {"in_range": len(rows), "to_read": len(order), "links_busy": self.links_busy(),
                      "links": self.settings.parallel, "contacts_per_s_now": link_rate,
-                     "contacts_last_10_min": sum(c for _t, c in self.done)},
+                     "contacts_last_10_min": sum(d[1] for d in self.done),
+                     "to_check_last_10_min": sum(not d[2] for d in self.done)},
         }
 
     def beacon_views(self) -> list[dc.BeaconView]:
@@ -607,14 +626,14 @@ async def run_gui(controller: StationController, port: int, open_browser: bool =
     print(f"Station GUI on {url} (Ctrl+C ends the station)")
     if open_browser:
         webbrowser.open(url)
-    checking = asyncio.create_task(controller.clock_check.run()) if controller.clock_check else None
+    background = [asyncio.create_task(job.run()) for job in (controller.clock_check, controller.heartbeat) if job]
     try:
         async with server:
             await controller.run()
     finally:
-        if checking is not None:
-            checking.cancel()
-            await asyncio.gather(checking, return_exceptions=True)
+        for task in background:
+            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
         await controller.close()
 
 
@@ -659,6 +678,7 @@ def main(argv: list[str]) -> int:
     controller = StationController(output, state, Settings(level=args.level, parallel=args.parallel))
     controller.log(f"open, version {ds.station_version()}, {controller.settings.text()} (stopped)")
     controller.clock_check = ds.ClockCheck(output, args.ntp_server)
+    controller.heartbeat = ds.Heartbeat(output, controller.heartbeat_state)
     controller.command = make_command(args.output_dir, args.key_file, controller.beacon_views)
     key = controller.command.snapshot()["key"]
     print(f"Parameter sets: {controller.command.log.path}, fleet key "

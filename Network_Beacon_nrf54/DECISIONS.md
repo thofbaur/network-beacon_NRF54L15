@@ -727,3 +727,28 @@ Decision:
   the development options, E3 refuses it in release builds.
 - Tests: C1 (geometry), C4 (state machine at GPIO level, records), A1
   (flag and layout), B1, B7 (decoding, counts, ack), E3, G16, G27, I2.
+
+## 2026-12-15: Station Heartbeat And Readout Verdict (S8, Q2)
+
+Context: with the Base and UART logger retired, the station is the only
+reader and writer of the log. A gap in the log could be a station outage
+or simply no beacon ready; a problem in a readout was buried in the middle
+of its summary line.
+
+Decision:
+
+- Heartbeat (S8): `Station: alive, <state>, readouts N, contacts N,
+  connection failures N` every 60 s, always (not only without data): an
+  outage is then simply a missing heartbeat, about 1 440 lines a day. The
+  GUI writes it while stopped too, with its mode, so an operator stop is
+  told from an outage. More than two intervals of wall-clock time without
+  a line first gives `Station: resumed, no heartbeat for N s` (wall clock:
+  whether the monotonic clock counts a sleeping laptop is platform
+  dependent).
+- Verdict (Q2): the readout summary ends with `OK` or `CHECK: <reasons>`
+  (not finished, fewer contacts than reported, invalid notifications,
+  batches without ack, contacts discarded, a reset other than power-on or
+  pin on the first readout of a new boot). Console and GUI only; the log
+  is unchanged, its completeness is in the Q1 counts. Resyncs, discarded
+  bytes and sequence gaps of the original Q2 belonged to the UART path.
+- Tests: B7 (host).
