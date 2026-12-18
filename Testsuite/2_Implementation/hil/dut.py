@@ -10,6 +10,8 @@ import time
 from dataclasses import dataclass, field
 
 DEVICE = "nRF54L15_M33"
+RAM = (0x20000000, 0x40000)  # nRF54L15: 256 KiB
+RTT_ID = b"SEGGER RTT"
 
 
 @dataclass
@@ -17,6 +19,7 @@ class Dut:
     jlink_serial: int
     _jlink: object = None
     _text: str = ""
+    _rtt_block: int | None = None
     lines: list[str] = field(default_factory=list)
     # J-Link access from polled()'s background thread and the test thread.
     _lock: threading.RLock = field(default_factory=threading.RLock)
@@ -41,12 +44,34 @@ class Dut:
                 self._jlink = None
 
     def reset(self, clear_log: bool = True) -> None:
-        """Hardware reset; the firmware runs again from boot."""
+        """Hardware reset; the firmware runs again from boot.
+
+        RAM survives the reset, and with it the RTT control block of the run
+        before. A J-Link that searches for the block right after the reset
+        can attach to that stale one while the firmware is about to clear and
+        rebuild it, and then shows old lines and nothing more (G16 2026-12-16,
+        G28 2026-12-18: a readout's acks, no boot lines for 30 s). So the
+        chip is reset halted, the stale block's ID is wiped, and the search
+        starts once the firmware runs: it can only find the new block, whose
+        ID the firmware writes last."""
         if clear_log:
             self.clear()
         with self._lock:
-            self._jlink.reset(halt=False)
+            self._jlink.rtt_stop()
+            self._jlink.reset(halt=True)
+            self._wipe_rtt_id()
+            self._jlink.restart()
             self._jlink.rtt_start()
+
+    def _wipe_rtt_id(self) -> None:
+        """Zeroes the RTT control block ID in RAM (chip halted). The address
+        is searched once per connection and checked at every reset."""
+        if self._rtt_block is None or bytes(self._jlink.memory_read8(self._rtt_block, len(RTT_ID))) != RTT_ID:
+            ram = bytes(self._jlink.memory_read8(RAM[0], RAM[1]))
+            at = ram.find(RTT_ID)
+            self._rtt_block = RAM[0] + at if at >= 0 else None
+        if self._rtt_block is not None:
+            self._jlink.memory_write8(self._rtt_block, [0] * len(RTT_ID))
 
     def poll(self) -> int:
         """Reads up to 4096 bytes of the RTT log; returns the byte count."""
