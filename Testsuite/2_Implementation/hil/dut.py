@@ -92,6 +92,11 @@ class Dut:
             time.sleep(0.05)
         return self.lines[start:]
 
+    def read_memory(self, address: int, size: int) -> bytes:
+        """Bytes of the flash (RRAM) or RAM, read while the firmware runs."""
+        with self._lock:
+            return bytes(self._jlink.memory_read8(address, size))
+
     @contextlib.contextmanager
     def polled(self, interval: float = 0.05):
         """Read the RTT log in the background meanwhile: readouts take

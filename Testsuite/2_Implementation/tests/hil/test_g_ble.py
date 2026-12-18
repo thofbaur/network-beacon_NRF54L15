@@ -1,4 +1,4 @@
-"""G1-G20 - hardware tests with DK A and the computer's Bluetooth adapter.
+"""G1-G28 - hardware tests with DK A and the computer's Bluetooth adapter.
 
 DK A runs the hil beacon build (Network_Beacon_nrf54 + dsa_dev.conf +
 2_Implementation/configs/hil.conf): after every reset it holds 500 synthetic contacts
@@ -953,3 +953,43 @@ def test_g27_self_report_cancel_from_the_button_script(lab, nearby):
     assert len(second) == 1, f"reports after the cancel: {second}"
     for t in (cancelled[0], second[0]):
         assert t in result.self_reports, f"script report {t} not read out"
+
+
+G28_CONTACT_STORAGE = (0x6E000, 0xF1000)  # Network_Beacon_nrf54/pm_static.yml
+
+
+@pytest.mark.parametrize("variant", ["hil", "hil_flash"])
+def test_g28_beacon_flashed_over_another_app_keeps_its_contacts(lab, nearby, variant):
+    """B15 (fixed by S22): the Nordic LBS sample runs first and leaves its
+    data in the beacon's contact partition; the beacon is then flashed
+    WITHOUT erase. Until S22 it reported 0 contacts (2026-11-20). The hil
+    build keeps its 500 contacts in RAM, hil_flash writes 37 blocks over the
+    foreign data. A drain after the first boot removes the blocks that
+    `west flash` and the first reset wrote, so the readout of the next boot
+    holds exactly this boot's contacts."""
+    lab.ensure_a(firmware.nordic_lbs(), erase=True)
+    time.sleep(5.0)
+    address, size = G28_CONTACT_STORAGE
+    foreign = sum(1 for b in lab.dut_a.read_memory(address, size) if b != 0xFF)
+    assert foreign > 0, "LBS left nothing in the contact partition: the test proves nothing"
+    if variant == "hil":
+        image, n, fill_s = firmware.beacon_hil(), N, 30.0
+    else:
+        image, n, fill_s = (firmware.beacon_hil((firmware.CONFIGS / "hil_flash.conf",), suffix="_flash"),
+                            synthetic.FLASH_CONTACTS, 90.0)
+    lab.ensure_a(image, keep_flash=True)
+    if variant == "hil_flash":
+        lab.reset_a(timeout=fill_s)
+        lab.dut_a.collect(10)
+        with lab.dut_a.polled():
+            full_readout(lab, timeout=600)  # drain the blocks of the earlier boots
+    lab.reset_a(timeout=fill_s)
+    lab.dut_a.collect(10 if variant == "hil_flash" else 1)
+    with lab.dut_a.polled():
+        result = full_readout(lab, timeout=600)
+    own = nearby.own(result.contacts)
+    problems = synthetic.check_complete(own, n)
+    print(f"G28 {variant}: {foreign} foreign bytes, header {result.tcv[1]}, received {len(result.contacts)}")
+    assert result.finished, "readout not finished"
+    assert not problems, "; ".join(problems)
+    assert result.tcv[1] == len(result.contacts), f"header {result.tcv[1]}, received {len(result.contacts)}"

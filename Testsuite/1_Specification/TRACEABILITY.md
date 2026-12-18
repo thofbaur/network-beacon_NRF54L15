@@ -31,7 +31,7 @@ add a row and the test that proves it.
 | 2026-08-12: `CONFIG_DSA_MOTION_DEFAULT_ACTIVE` Moved To `dsa_runtime.conf` | C8, E3 | Motion default from dsa_runtime.conf. |
 | 2026-08-12: Exported Batches Now Require A Base Ack Before Commit | G4, G5, H5 | Batch committed only after the matching ack. |
 | 2026-08-13: Firework LED Effect Runs Independent Of Eco Mode | C10 | Firework continues through eco suspend. |
-| 2026-11-25: Flash Store Is A Ring Of Slots On The RRAM, Without NVS (S22) | C1, C3, C4, F1, F5, G7, G10, G11, G15 | Slot ring on RRAM, CRC + retired marker, rebuilt at init; no NVS. |
+| 2026-11-25: Flash Store Is A Ring Of Slots On The RRAM, Without NVS (S22) | C1, C3, C4, F1, F5, G7, G10, G11, G15, G28 | Slot ring on RRAM, CRC + retired marker, rebuilt at init; no NVS; foreign data of another app in the partition ignored (B15). |
 | 2026-11-25: Readout Requests 1M PHY Instead Of 2M (Q10) | G9, G16, G17 | Readout on 1M PHY; duration within the G9 limit; laptop station reads a full readout. |
 | 2026-11-26: ATT MTU 498 For The Readout (Q10, Option A) | A1, G9, G18 | Beacon offers its full TX MTU (ACL RX size >= MTU + 4); notifications within MTU − 3; MTU 498 and 98 contacts per batch with the laptop. |
 | 2026-11-28: Parameter Sets From The Laptop, Signed, Versioned Per Type (Q10) | C9, C12, D4, B7, E3, G19, G20, H1–H4 | Complete sets (defaults, then the triples); version rules, storage, advertised 4th byte; own type only; MAC against Python's `hmac`; `DSZ` ignored; no accept list, contacts only from known beacons; station encoder, table and defaults against the beacon; versions, limit of 6, rotation, deactivated beacons; build fails without a key, release build not with the test key. |

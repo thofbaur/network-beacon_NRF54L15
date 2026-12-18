@@ -29,17 +29,18 @@ class Lab:
         self._dut_a: Dut | None = None
 
     # ---- programming ----------------------------------------------------
-    def ensure(self, serial: int, image: firmware.Image, erase: bool = False) -> None:
+    def ensure(self, serial: int, image: firmware.Image, erase: bool = False, keep_flash: bool = False) -> None:
         """Program `image` unless the board already runs it. The flash is
         erased on the first programming of a session and whenever the
         application changes: data another app (e.g. the Nordic LBS sample of
         H7) left in flash otherwise corrupts the beacon's storage - seen as
         0 contacts after the synthetic fill. Same-app updates keep the flash
         (G10 relies on that). The app is compared by folder name, so the
-        release worktree of G10 counts as the same app."""
+        release worktree of G10 counts as the same app. keep_flash: no
+        erase even when the app changes (G28 flashes over another app)."""
         if self.current.get(serial) == image.name and not erase:
             return
-        erase = erase or self._app.get(serial) != image.app.name
+        erase = erase or (self._app.get(serial) != image.app.name and not keep_flash)
         if serial == self.boards.dk_a.jlink_serial:
             self._close_a()
         firmware.build(image)
@@ -48,8 +49,8 @@ class Lab:
         self._app[serial] = image.app.name
         time.sleep(3.0)
 
-    def ensure_a(self, image: firmware.Image, erase: bool = False) -> None:
-        self.ensure(self.boards.dk_a.jlink_serial, image, erase)
+    def ensure_a(self, image: firmware.Image, erase: bool = False, keep_flash: bool = False) -> None:
+        self.ensure(self.boards.dk_a.jlink_serial, image, erase, keep_flash)
 
     def ensure_b(self, image: firmware.Image) -> None:
         if self.boards.dk_b is None:

@@ -72,7 +72,7 @@ clean checkout. Build output is regenerated in `.build/` (git-ignored).
 | D Contracts | D1 Base vs logger, D2 encoder round trip, D3 Control encoding | any OS | ✅ | every commit |
 | E Builds | E1 beacon, E2 other apps, E3 release guard | nRF Connect SDK | ✅ | every PR |
 | F DK A | F1 storage on target, F2 boot smoke, F3 drift (RTT, ms resolution; no tag on Debug out), F4 watchdog, F5 contact flush time up to a full store | DK A | ⚙️ | before release |
-| G DK A + Bluetooth | G1–G18 advertisement, readout, interruptions, resets, update, full storage, open readout, `finished`, end of the link, block flush, laptop station, 1M PHY, MTU 498 | DK A + adapter | ⚙️ | before release |
+| G DK A + Bluetooth | G1–G28 advertisement, readout, interruptions, resets, update, full storage, open readout, `finished`, end of the link, block flush, laptop station, 1M PHY, MTU 498, header v2, self-reports, flashing over another app | DK A + adapter | ⚙️ | before release |
 | H DK A + DK B | H1–H14 commands, eco, contacts, Base chain, scanner, concurrency, several beacons, detection rate, `finished` through the Base, logger stall | 2 DKs | ⚙️ | before release |
 | I Tag | I1–I10 | tags + lab | 👤 / 👤→✅ | before deployment |
 

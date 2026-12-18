@@ -272,3 +272,12 @@ hides addresses).
 | Requirements | DK A, Bluetooth adapter |
 | Implementation | `test_g27_self_report_cancel_from_the_button_script` |
 | Expected result | RTT: one `Self report ignored: cancel window open`, one `Cancelled self report of uptime T s` and after it one `Stored self report` line (the second report). Readout (flag `0x0B`): the 10 synthetic reports and both script reports, one cancel with time T, nothing undecodable. |
+
+### G28 – Beacon flashed over another app keeps its contacts (B15)
+
+| | |
+|---|---|
+| Input | Nordic LBS sample on DK A, flashed with `--erase`, run 5 s; bytes other than 0xFF counted in `contact_storage` (0x6E000, 0xF1000); then the beacon flashed **without** erase: `hil` (500 contacts in RAM) or `hil_flash` (30 000 contacts, 37 blocks written over the foreign data; one boot and a full readout drain the blocks of the earlier boots first); reset; full readout |
+| Requirements | DK A, Bluetooth adapter |
+| Implementation | `test_g28_beacon_flashed_over_another_app_keeps_its_contacts[hil, hil_flash]` |
+| Expected result | LBS left data in the partition (else the test proves nothing). The readout finishes with DK A's synthetic contacts complete (500 or 30 000), no corrupted record, header count = received. Until S22 the beacon reported 0 contacts here (B15, 2026-11-20). |
