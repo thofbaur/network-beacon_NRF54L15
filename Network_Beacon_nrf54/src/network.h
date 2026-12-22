@@ -27,6 +27,10 @@ int network_sync_contact_storage(void);
  * ends. Called from nus.c on connect and disconnect.
  */
 void network_set_link_active(bool active);
+/* S21: the current flush_interval_s, shared with the self-report and
+ * eco-log RAM buffers via ram_log_ring_config.get_flush_interval_s.
+ */
+uint16_t network_get_flush_interval_s(void);
 #if defined(CONFIG_DSA_DEV_SYNTHETIC_CONTACTS)
 void network_development_validation_append_contact(uint8_t id,
 						   uint32_t uptime_s,

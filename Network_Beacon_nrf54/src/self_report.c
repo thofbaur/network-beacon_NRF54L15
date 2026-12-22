@@ -12,6 +12,7 @@
 #include "common_include.h"
 #include "device.h"
 #include "led.h"
+#include "network.h"
 #include "radio.h"
 #include "ram_log_ring.h"
 #include "self_report.h"
@@ -65,6 +66,7 @@ static const struct ram_log_ring_config self_report_cfg = {
 	.storage_sync = self_report_storage_sync,
 	.storage_get_count = self_report_storage_get_count,
 	.storage_is_full = self_report_storage_is_full,
+	.get_flush_interval_s = network_get_flush_interval_s,
 	.domain_name = "self-report",
 };
 

@@ -242,18 +242,19 @@ def test_b7_command_version_counts_past_versions_advertised_by_beacons(dc, tmp_p
 
 
 def test_b7_command_every_parameter_fits_into_one_set(dc, tmp_path):
-    """No advertisement limit any more: all 15 parameters in one set; the
+    """No advertisement limit any more: all 16 parameters in one set; the
     beacon's limit is 32 (PARAM_SET_MAX_TRIPLES)."""
     ctl, _ = make(dc, tmp_path)
     every = {"P_MAIN_LED_ACTIVE": 1, "P_MAIN_LED_INTERVAL_S": 30, "P_MAIN_FIREWORK_ACTIVE": 1,
-             "P_RSSI_NETWORK": 75, "P_RSSI_LOCATION": 90, "P_TRACKING_ACTIVE": 0, "P_ADV_INTERVAL_MS": 200,
+             "P_RSSI_NETWORK": 75, "P_RSSI_LOCATION": 90, "P_TRACKING_ACTIVE": 0,
+             "P_NETWORK_FLUSH_INTERVAL_S": 3600, "P_ADV_INTERVAL_MS": 200,
              "P_ADV_INTERVAL_ECO_MS": 500, "P_SCAN_INTERVAL_MS": 5000, "P_SCAN_WINDOW_MS": 100,
              "P_ECO_SCAN_WINDOW_MS": 80, "P_ECO_SCAN_PERIOD_S": 120, "P_SET_RAD_ACTIVE": 0,
              "P_MOTION_ACTIVE": 1, "P_MOTION_INACTIVITY_TIMEOUT_S": 900}
     assert set(every) == {p.key for p in dc.PARAMETERS}
     assert len(dc.normalize(every)) == len(dc.PARAMETERS)
     assert ctl.send({"DSA": every}) == {"DSA": 1}
-    assert len(dc.encode(KEY, "DSA", 1, ctl.active("DSA").values, bytes(8))) == 4 + 3 * 15 + 16
+    assert len(dc.encode(KEY, "DSA", 1, ctl.active("DSA").values, bytes(8))) == 4 + 3 * 16 + 16
     assert dc.MAX_PARAMETERS == 32
     with pytest.raises(ValueError, match="33 parameters differ"):
         dc.check_size({f"P_{i}": 1 for i in range(33)})

@@ -241,6 +241,9 @@ MT_TEST(c3_command_check_matches_the_apply_rules)
 	MT_ASSERT_EQ(-EINVAL, network_command_check(P_RSSI_LOCATION, 300));
 	MT_ASSERT_EQ(0, network_command_check(P_TRACKING_ACTIVE, 1));
 	MT_ASSERT_EQ(-EINVAL, network_command_check(P_TRACKING_ACTIVE, 2));
+	MT_ASSERT_EQ(0, network_command_check(P_NETWORK_FLUSH_INTERVAL_S, 1));
+	MT_ASSERT_EQ(0, network_command_check(P_NETWORK_FLUSH_INTERVAL_S, 65535));
+	MT_ASSERT_EQ(-EINVAL, network_command_check(P_NETWORK_FLUSH_INTERVAL_S, 0));
 	MT_ASSERT_EQ(-ENOENT, network_command_check(P_NETWORK_RESET_PARAMS, 0));
 	MT_ASSERT_EQ(-ENOENT, network_command_check(P_BASE_NETWORK + 1, 0));
 	MT_ASSERT_EQ(0, fake_settings_save_count());
@@ -292,15 +295,16 @@ MT_TEST(c3_saved_parameters_are_loaded)
 MT_TEST(c3_v2_record_is_migrated_with_default_location_threshold)
 {
 	uint8_t v2[2] = { 60, 1 };
-	uint8_t raw[16];
+	uint8_t raw[17];
 
 	put_param_record("dsa/network", v2, 2);
 	MT_ASSERT_EQ(0, network_init());
 	network_evaluate_contact(1, -60, false);
 	network_evaluate_contact(1, -DEFAULT_RSSI_LOC, true);
 	MT_ASSERT_EQ(2, contacts());
-	MT_ASSERT_EQ(15, fake_settings_get_raw("dsa/network", raw, sizeof(raw)));
+	MT_ASSERT_EQ(17, fake_settings_get_raw("dsa/network", raw, sizeof(raw)));
 	MT_ASSERT_EQ(DEFAULT_RSSI_LOC, raw[12 + 2]);
+	MT_ASSERT_EQ(CONFIG_DSA_NETWORK_DEFAULT_FLUSH_INTERVAL_S, sys_get_be16(&raw[12 + 3]));
 }
 
 MT_TEST(c3_rssi_only_record_is_migrated_with_tracking_enabled)
@@ -335,6 +339,61 @@ MT_TEST(c3_corrupt_tracking_value_sets_param_fault)
 	MT_ASSERT(device_get_radio_status() & STORAGE_STATUS_PARAM_ERROR);
 	network_evaluate_contact(1, -DEFAULT_RSSI, false); /* defaults kept */
 	MT_ASSERT_EQ(1, contacts());
+}
+
+/* S21: the record before the flush interval was added (no location
+ * threshold byte missing here, just the 2-byte interval at the end).
+ */
+MT_TEST(c3_v3_record_is_migrated_with_default_flush_interval)
+{
+	uint8_t v3[3] = { 60, 1, 70 };
+	uint8_t raw[17];
+
+	put_param_record("dsa/network", v3, 3);
+	MT_ASSERT_EQ(0, network_init());
+	network_evaluate_contact(1, -60, false);
+	network_evaluate_contact(1, -70, true);
+	MT_ASSERT_EQ(2, contacts());
+	MT_ASSERT_EQ(17, fake_settings_get_raw("dsa/network", raw, sizeof(raw)));
+	MT_ASSERT_EQ(CONFIG_DSA_NETWORK_DEFAULT_FLUSH_INTERVAL_S, sys_get_be16(&raw[12 + 3]));
+}
+
+MT_TEST(c3_flush_interval_command_validation)
+{
+	uint8_t raw[17];
+
+	MT_ASSERT_EQ(0, network_init());
+	command(P_NETWORK_FLUSH_INTERVAL_S, 0); /* rejected */
+	MT_ASSERT_EQ(0, fake_settings_save_count());
+	command(P_NETWORK_FLUSH_INTERVAL_S, 100);
+	MT_ASSERT_EQ(1, fake_settings_save_count());
+	MT_ASSERT_EQ(17, fake_settings_get_raw("dsa/network", raw, sizeof(raw)));
+	MT_ASSERT_EQ(100, sys_get_be16(&raw[12 + 3]));
+}
+
+/* S21: a quiet beacon (never reaches NETWORK_STORAGE_BLOCK_CONTACTS) still
+ * flushes once its oldest RAM contact is older than flush_interval_s.
+ */
+MT_TEST(c3_quiet_beacon_flushes_after_the_configured_interval)
+{
+	MT_ASSERT_EQ(0, network_init());
+	command(P_NETWORK_FLUSH_INTERVAL_S, 100);
+
+	shim_set_uptime_ms(0);
+	network_evaluate_contact(1, -30, false);
+	shim_run_ready_work();
+	MT_ASSERT(!shim_log_contains("Flushed"));
+
+	shim_set_uptime_ms(99LL * 1000);
+	network_evaluate_contact(2, -30, false);
+	shim_run_ready_work();
+	MT_ASSERT(!shim_log_contains("Flushed")); /* age 99 s < 100 s */
+
+	shim_set_uptime_ms(100LL * 1000);
+	network_evaluate_contact(3, -30, false);
+	shim_run_ready_work();
+	MT_ASSERT(shim_log_contains("Flushed 3 contact(s) from RAM to flash"));
+	MT_ASSERT_EQ(3, contacts());
 }
 
 MT_TEST(c3_ram_ring_overwrites_oldest_when_no_flush_ran)
@@ -643,6 +702,9 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c3_rssi_only_record_is_migrated_with_tracking_enabled),
 	MT_CASE(c3_unversioned_legacy_byte_is_migrated),
 	MT_CASE(c3_corrupt_tracking_value_sets_param_fault),
+	MT_CASE(c3_v3_record_is_migrated_with_default_flush_interval),
+	MT_CASE(c3_flush_interval_command_validation),
+	MT_CASE(c3_quiet_beacon_flushes_after_the_configured_interval),
 	MT_CASE(c3_ram_ring_overwrites_oldest_when_no_flush_ran),
 	MT_CASE(c3_flush_moves_one_block_as_soon_as_ram_holds_one),
 	MT_CASE(c3_full_flash_keeps_contacts_in_ram_until_threshold),

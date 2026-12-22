@@ -132,6 +132,7 @@ def test_d4_defaults_are_the_firmware_defaults(dc, config):
         "P_RSSI_NETWORK": int(config["CONFIG_DSA_NETWORK_DEFAULT_RSSI_THRESHOLD"]),
         "P_RSSI_LOCATION": int(config["CONFIG_DSA_NETWORK_DEFAULT_RSSI_THRESHOLD_LOCATION"]),
         "P_TRACKING_ACTIVE": flag(config, "CONFIG_DSA_NETWORK_DEFAULT_TRACKING_ACTIVE"),
+        "P_NETWORK_FLUSH_INTERVAL_S": int(config["CONFIG_DSA_NETWORK_DEFAULT_FLUSH_INTERVAL_S"]),
         "P_ADV_INTERVAL_MS": int(config["CONFIG_DSA_ADV_INTERVAL_MIN_MS"]),
         "P_ADV_INTERVAL_ECO_MS": int(config["CONFIG_DSA_ECO_ADV_INTERVAL_MIN_MS"]),
         "P_SCAN_INTERVAL_MS": int(config["CONFIG_DSA_SCAN_INTERVAL_MS"]),
@@ -167,7 +168,8 @@ def test_d4_ranges_are_the_ones_the_beacon_accepts(dc):
     for p in dc.PARAMETERS:
         if p.boolean:
             assert (p.minimum, p.maximum) == (0, 1), p.key
-    for key in ("P_MAIN_LED_INTERVAL_S", "P_ECO_SCAN_PERIOD_S", "P_MOTION_INACTIVITY_TIMEOUT_S"):
+    for key in ("P_MAIN_LED_INTERVAL_S", "P_ECO_SCAN_PERIOD_S", "P_MOTION_INACTIVITY_TIMEOUT_S",
+                "P_NETWORK_FLUSH_INTERVAL_S"):
         assert dc.BY_KEY[key].minimum == 1
     for key in ("P_RSSI_NETWORK", "P_RSSI_LOCATION"):
         assert (dc.BY_KEY[key].minimum, dc.BY_KEY[key].maximum) == (0, 255)

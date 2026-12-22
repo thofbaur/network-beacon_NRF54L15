@@ -1641,6 +1641,27 @@ and eco sessions (64 / 16 per block). Not during a readout, as S20.
 Tests: host test of the age rule; DK A: a reset 6 h after a few contacts
 keeps them.
 
+**Implemented 2026-12-22** (host tests only; no DK on this machine, DK A
+recheck still open). Made runtime-configurable rather than a fixed
+Kconfig-only value, decided at 12 h default instead of the 6 h proposal:
+`P_NETWORK_FLUSH_INTERVAL_S` (network.c, default
+`CONFIG_DSA_NETWORK_DEFAULT_FLUSH_INTERVAL_S` = 43200 s), persisted and
+migrated like the other network parameters (`network_params_save/load`,
+record size 3 -> 5). Contacts compare the oldest RAM entry's own embedded
+uptime against `k_uptime_seconds()` (mod 2^24, guarded against deltas
+≥ 2^23 so this can't misfire - matters only for the synthetic test helper,
+which embeds uptimes unrelated to the simulated clock). Self-reports and
+eco sessions share the same setting through a new optional
+`ram_log_ring_config.get_flush_interval_s` callback and track the age of
+their own oldest entry by push time instead (`oldest_push_uptime_s`),
+since `ram_log_ring` only ever sees opaque entry bytes; both storage
+configs (`self_report_storage.c`, `eco_log_storage.c`) dropped their fixed
+`flash_ring_store_config.flush_batch` to 0 so a shorter-than-usual append
+is accepted, same as contacts. A periodic poll (every 300 s, one per ring
+plus one in network.c) catches the case where no new push would otherwise
+retrigger the check. C2 (ram_log_ring), C3 (network) test the age rule and
+the migration; C4, D4 (parameter table) updated for the new parameter.
+
 ### S22 – Flash store without NVS
 
 Found with S20 (2026-11-25): G7 (20 resets at random moments of the boot
@@ -3172,11 +3193,15 @@ finding removes its `@finding` marks in the same commit (Testsuite README).
    1. Q14 (prio 2): block sequence and boot number in the export; beacon
       and station log; the last open item that changes the recorded data.
    2. B10: voltage flag decoded; small, shared decoder (station too).
+      **Done 2026-12-22** (host tests; Finding 5 closed).
    3. S15: hourly log backup and disk-full warning in the station.
-   4. S10, S21, S24: checkpoint per domain, periodic flush of partial
-      blocks, full batches across a block end.
+   4. S10, S24: checkpoint per domain, full batches across a block end.
+      S21 (periodic flush of partial blocks) **done 2026-12-22**, made
+      runtime-configurable (`P_NETWORK_FLUSH_INTERVAL_S`, default 12 h;
+      host tests only, DK A recheck still open) - see its own section.
    5. S18: devicetree partitions (no effect on 2.0).
    6. B14: Scan_New_Tags scripts (no new tags to register for now).
+      **Done 2026-12-22** (host tests; Finding 8 closed).
    7. Q9 last: quick guide and how-to, once the features are settled.
 
    Only if needed: S25 (if S23 is not enough), Q16 (potential). S7 is a

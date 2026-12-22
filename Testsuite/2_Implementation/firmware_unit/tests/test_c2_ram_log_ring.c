@@ -187,6 +187,57 @@ static uint16_t total(void)
 	return count;
 }
 
+/* S21: a second ring with the optional age rule wired in, kept separate
+ * from `ring`/`cfg` above so the other 20+ tests here stay unaffected
+ * (get_flush_interval_s left NULL there - no age rule, no poll timer).
+ */
+static uint16_t test_flush_interval_s;
+
+static uint16_t get_test_interval(void)
+{
+	return test_flush_interval_s;
+}
+
+static const struct ram_log_ring_config cfg_aged = {
+	.ring_count = RING,
+	.entry_size = ENTRY,
+	.flush_threshold = THRESHOLD,
+	.flush_batch = BATCH,
+	.flush_retry_ms = RETRY_MS,
+	.storage_init = fs_init,
+	.storage_append = fs_append,
+	.storage_peek = fs_peek,
+	.storage_drop = fs_drop,
+	.storage_sync = fs_sync,
+	.storage_get_count = fs_count,
+	.storage_is_full = fs_is_full,
+	.get_flush_interval_s = get_test_interval,
+	.domain_name = "test-aged",
+};
+
+static uint8_t ring_aged_entries[RING * ENTRY];
+static uint8_t ring_aged_flush_buf[BATCH * ENTRY];
+static K_MUTEX_DEFINE(ring_aged_lock);
+static struct ram_log_ring ring_aged;
+
+static void setup_ring_aged(uint16_t interval_s)
+{
+	memset(&ring_aged, 0, sizeof(ring_aged));
+	ring_aged.cfg = &cfg_aged;
+	ring_aged.lock = &ring_aged_lock;
+	ring_aged.entries = ring_aged_entries;
+	ring_aged.flush_buffer = ring_aged_flush_buf;
+	test_flush_interval_s = interval_s;
+	ram_log_ring_init(&ring_aged);
+}
+
+static bool push_aged(uint32_t i)
+{
+	uint8_t e[ENTRY] = { (uint8_t)(i >> 16), (uint8_t)(i >> 8), (uint8_t)i };
+
+	return ram_log_ring_push(&ring_aged, e);
+}
+
 /* ---------------------------------------------------------------------- */
 
 MT_TEST(c2_push_then_export_from_ram_in_order)
@@ -531,6 +582,46 @@ MT_TEST(c2_sync_delegates_to_storage)
 	MT_ASSERT_EQ(1, syncs);
 }
 
+/* S21: below flush_batch, a ring with the age rule wired in still flushes
+ * once its oldest entry has sat longer than get_flush_interval_s - and
+ * flushes only what's actually there (below flush_batch), not a full
+ * padded batch.
+ */
+MT_TEST(c2_age_rule_flushes_below_batch_once_due)
+{
+	setup_ring_aged(100);
+
+	shim_set_uptime_ms(0);
+	MT_ASSERT(push_aged(1));
+	shim_run_ready_work();
+	MT_ASSERT_EQ(0, appends); /* below BATCH, age not due yet */
+
+	shim_set_uptime_ms(99LL * 1000);
+	MT_ASSERT(push_aged(2));
+	shim_run_ready_work();
+	MT_ASSERT_EQ(0, appends); /* oldest entry is 99 s old, not due */
+
+	shim_set_uptime_ms(100LL * 1000);
+	MT_ASSERT(push_aged(3));
+	shim_run_ready_work();
+	MT_ASSERT_EQ(1, appends); /* oldest entry now 100 s old: due */
+	MT_ASSERT_EQ(3, flash_count); /* all 3, not a padded BATCH of 4 */
+	MT_ASSERT_EQ(1, value_at(flash_entries, 0));
+}
+
+/* A ring with no get_flush_interval_s (the shared `cfg` above) never gets
+ * an age-triggered flush, however long entries sit in RAM.
+ */
+MT_TEST(c2_no_age_rule_without_get_flush_interval_s)
+{
+	MT_ASSERT(push(1));
+	shim_run_ready_work();
+	shim_advance_ms(1000LL * 60 * 60 * 24);
+	shim_run_ready_work();
+	MT_ASSERT_EQ(0, appends);
+	MT_ASSERT_EQ(1, total());
+}
+
 MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c2_push_then_export_from_ram_in_order),
 	MT_CASE(c2_export_abort_keeps_entries),
@@ -553,4 +644,6 @@ MT_MAIN_WITH_SETUP(setup,
 	MT_CASE(c2_push_dropped_when_full_during_flush),
 	MT_CASE(c2_storage_init_error_fails_export),
 	MT_CASE(c2_flash_peek_error_aborts_export),
-	MT_CASE(c2_sync_delegates_to_storage))
+	MT_CASE(c2_sync_delegates_to_storage),
+	MT_CASE(c2_age_rule_flushes_below_batch_once_due),
+	MT_CASE(c2_no_age_rule_without_get_flush_interval_s))

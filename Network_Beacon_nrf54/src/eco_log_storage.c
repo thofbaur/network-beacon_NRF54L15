@@ -29,7 +29,11 @@ static const struct flash_ring_store_config eco_log_cfg = {
 	.entry_size = ECO_LOG_ENTRY_SIZE,
 	.block_entry_capacity = ECO_LOG_STORAGE_BLOCK_ENTRIES,
 	.block_count = ECO_LOG_STORAGE_BLOCK_COUNT,
-	.flush_batch = CONFIG_DSA_ECO_LOG_FLUSH_BATCH,
+	/* 0: ram_log_ring.c may flush fewer than
+	 * CONFIG_DSA_ECO_LOG_FLUSH_BATCH entries for the age-based partial
+	 * flush (S21), same as network_storage.c's contacts.
+	 */
+	.flush_batch = 0,
 	.storage_fault_init = STORAGE_FAULT_ECO_LOG_INIT,
 	.storage_fault_read = STORAGE_FAULT_ECO_LOG_READ,
 	.storage_fault_write = STORAGE_FAULT_ECO_LOG_WRITE,

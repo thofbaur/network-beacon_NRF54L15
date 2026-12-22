@@ -221,6 +221,19 @@ config DSA_NETWORK_FLUSH_THRESHOLD
 	  DSA_NETWORK_RING_COUNT covers the contacts arriving while that
 	  flush runs.
 
+config DSA_NETWORK_DEFAULT_FLUSH_INTERVAL_S
+	int "Default periodic partial-block flush interval in seconds"
+	default 43200
+	range 1 65535
+	help
+	  S21: in addition to DSA_NETWORK_FLUSH_THRESHOLD, a block also goes
+	  to flash once its oldest RAM contact has sat this long, even below
+	  a full block (NETWORK_STORAGE_BLOCK_CONTACTS) - so a quiet beacon
+	  does not hold contacts in RAM for days between readouts. The same
+	  interval is shared by the self-report and eco-session RAM
+	  buffers. Runtime-configurable (P_NETWORK_FLUSH_INTERVAL_S);
+	  default 12 h.
+
 config DSA_NETWORK_FLASH_SIZE_BYTES
 	hex "Contact flash partition size in bytes"
 	default 0xf1000

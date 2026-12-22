@@ -117,6 +117,7 @@ PARAMETERS: tuple[Parameter, ...] = (
     Parameter("P_RSSI_NETWORK", 0x64, "Network", "RSSI threshold", "-dBm", 80, 0, 255),
     Parameter("P_RSSI_LOCATION", 0x65, "Network", "RSSI threshold for DSL contacts", "-dBm", 100, 0, 255),
     Parameter("P_TRACKING_ACTIVE", 0x6D, "Network", "Contact tracking", "", 1, 0, 1, boolean=True),
+    Parameter("P_NETWORK_FLUSH_INTERVAL_S", 0x66, "Network", "Partial-block flush interval", "s", 43200, 1, 65535),
     # The beacon sets min = max = the value; the default is a range.
     Parameter("P_ADV_INTERVAL_MS", 0x81, "Radio", "Advertising interval", "ms", 90, 20, 10240,
               default_text="90-120"),

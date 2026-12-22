@@ -99,7 +99,10 @@ TARGETS = [
     Target("c4_self_report_eco_log", HERE / "tests/test_c4_self_report_eco_log.c",
            beacon("self_report.c", "self_report_storage.c", "eco_log.c", "eco_log_storage.c",
                   "ram_log_ring.c", "flash_ring_store.c", "storage_work_queue.c",
-                  "device.c", "radio_ids.c")
+                  "device.c", "radio_ids.c",
+                  # S21: self_report.c/eco_log.c share network.c's
+                  # flush_interval_s (network_get_flush_interval_s()).
+                  "network.c", "network_storage.c", "param_storage.c")
            + fake("fake_radio_status.c", "fake_led_api.c")),
     Target("c5_param_storage", HERE / "tests/test_c5_param_storage.c",
            beacon("param_storage.c")),

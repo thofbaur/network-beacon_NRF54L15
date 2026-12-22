@@ -9,6 +9,7 @@
 #include "device.h"
 #include "eco_log.h"
 #include "eco_log_storage.h"
+#include "network.h"
 #include "ram_log_ring.h"
 #include "storage_work_queue.h"
 
@@ -41,6 +42,7 @@ static const struct ram_log_ring_config eco_log_cfg = {
 	.storage_sync = eco_log_storage_sync,
 	.storage_get_count = eco_log_storage_get_count,
 	.storage_is_full = eco_log_storage_is_full,
+	.get_flush_interval_s = network_get_flush_interval_s,
 	.domain_name = "eco log",
 };
 

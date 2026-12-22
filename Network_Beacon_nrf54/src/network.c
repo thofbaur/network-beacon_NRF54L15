@@ -4,6 +4,7 @@
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
 
@@ -16,13 +17,18 @@
 #include "storage_work_queue.h"
 
 #define NETWORK_PARAMS_STORAGE_KEY "dsa/network"
-#define NETWORK_PARAMS_STORED_SIZE 3U
+#define NETWORK_PARAMS_STORED_SIZE 5U
+#define NETWORK_PARAMS_STORED_SIZE_V3 3U
 #define NETWORK_PARAMS_STORED_SIZE_V2 2U
 
 struct network_params {
 	uint8_t rssi_threshold;
 	uint8_t tracking_active;
 	uint8_t rssi_threshold_location;
+	/* S21: periodic partial-block flush interval, shared with the
+	 * self-report and eco-log RAM buffers.
+	 */
+	uint16_t flush_interval_s;
 };
 
 static struct network_params params_network;
@@ -75,6 +81,8 @@ static K_MUTEX_DEFINE(contact_lock);
 
 static void network_status_update_handler(struct k_work *work);
 static void network_flush_handler(struct k_work *work);
+static void network_flush_age_poll_handler(struct k_work *work);
+static void network_schedule_flush_if_needed(void);
 static bool network_params_equal(const struct network_params *a,
 				 const struct network_params *b);
 static uint8_t contact_status_from_count(uint32_t number_dataset);
@@ -82,6 +90,14 @@ static uint8_t contact_status_from_count(uint32_t number_dataset);
 static K_WORK_DELAYABLE_DEFINE(network_status_update_work,
 			       network_status_update_handler);
 static K_WORK_DEFINE(network_flush_work, network_flush_handler);
+/* S21: periodic recheck so a quiet beacon's age-based flush (no new
+ * contact to trigger network_schedule_flush_if_needed()) still runs
+ * close to flush_interval_s. Cheap relative to that interval (default
+ * 12 h): a no-op check unless a flush is actually due.
+ */
+#define NETWORK_FLUSH_AGE_POLL_S 300
+static K_WORK_DELAYABLE_DEFINE(network_flush_age_poll_work,
+			       network_flush_age_poll_handler);
 
 static void contact_time_put(uint8_t time[3], uint32_t uptime_s)
 {
@@ -107,6 +123,8 @@ static void reset_parameters(void)
 		CONFIG_DSA_NETWORK_DEFAULT_RSSI_THRESHOLD_LOCATION;
 	params_network.tracking_active =
 		IS_ENABLED(CONFIG_DSA_NETWORK_DEFAULT_TRACKING_ACTIVE);
+	params_network.flush_interval_s =
+		CONFIG_DSA_NETWORK_DEFAULT_FLUSH_INTERVAL_S;
 	atomic_set(&tracking_active, params_network.tracking_active);
 }
 
@@ -119,6 +137,8 @@ int network_init(void)
 
 	reset_parameters();
 	storage_work_queue_init();
+	k_work_reschedule(&network_flush_age_poll_work,
+			  K_SECONDS(NETWORK_FLUSH_AGE_POLL_S));
 
 	/* The settings do not depend on the contact store: load them first. */
 	err = network_params_load();
@@ -168,6 +188,8 @@ int network_command_check(uint8_t parameter, uint16_t value)
 		return value > UINT8_MAX ? -EINVAL : 0;
 	case P_TRACKING_ACTIVE:
 		return value > 1U ? -EINVAL : 0;
+	case P_NETWORK_FLUSH_INTERVAL_S:
+		return value == 0U ? -EINVAL : 0;
 	default:
 		return -ENOENT;
 	}
@@ -192,6 +214,15 @@ void network_apply_command(uint8_t parameter, uint16_t value)
 		params_network.rssi_threshold_location = (uint8_t)value;
 		printk("Location RSSI threshold set to -%u dBm\n",
 		       params_network.rssi_threshold_location);
+		break;
+	case P_NETWORK_FLUSH_INTERVAL_S:
+		if (value == 0U) {
+			printk("Rejecting invalid flush interval value %u\n", value);
+			return;
+		}
+		params_network.flush_interval_s = (uint16_t)value;
+		printk("Network partial-block flush interval set to %u s\n",
+		       params_network.flush_interval_s);
 		break;
 	case P_NETWORK_RESET_PARAMS:
 		reset_parameters();
@@ -232,6 +263,7 @@ void network_command_commit(void)
 int network_params_load(void)
 {
 	uint8_t stored[NETWORK_PARAMS_STORED_SIZE];
+	uint8_t stored_v3[NETWORK_PARAMS_STORED_SIZE_V3];
 	uint8_t stored_v2[NETWORK_PARAMS_STORED_SIZE_V2];
 	uint8_t legacy_rssi;
 	int err;
@@ -239,13 +271,14 @@ int network_params_load(void)
 	err = param_storage_load(NETWORK_PARAMS_STORAGE_KEY, &stored,
 				 sizeof(stored));
 	if (!err) {
-		if (stored[1] > 1U) {
+		if (stored[1] > 1U || sys_get_be16(&stored[3]) == 0U) {
 			device_set_storage_fault(STORAGE_FAULT_NETWORK_PARAMS, true);
 			return -EBADMSG;
 		}
 		params_network.rssi_threshold = stored[0];
 		params_network.tracking_active = stored[1];
 		params_network.rssi_threshold_location = stored[2];
+		params_network.flush_interval_s = sys_get_be16(&stored[3]);
 		atomic_set(&tracking_active, stored[1] != 0U);
 		device_set_storage_fault(STORAGE_FAULT_NETWORK_PARAMS, false);
 		return 0;
@@ -255,7 +288,29 @@ int network_params_load(void)
 		return err;
 	}
 
-	/* Migrate the previous versioned record (RSSI + tracking only, no
+	/* Migrate the previous versioned record (no flush interval yet). */
+	err = param_storage_load(NETWORK_PARAMS_STORAGE_KEY, &stored_v3,
+				 sizeof(stored_v3));
+	if (!err) {
+		if (stored_v3[1] > 1U) {
+			device_set_storage_fault(STORAGE_FAULT_NETWORK_PARAMS, true);
+			return -EBADMSG;
+		}
+		params_network.rssi_threshold = stored_v3[0];
+		params_network.tracking_active = stored_v3[1];
+		params_network.rssi_threshold_location = stored_v3[2];
+		params_network.flush_interval_s =
+			CONFIG_DSA_NETWORK_DEFAULT_FLUSH_INTERVAL_S;
+		atomic_set(&tracking_active, stored_v3[1] != 0U);
+		err = network_params_save();
+		if (!err) {
+			printk("Migrated network parameters with default flush interval\n");
+		}
+		device_set_storage_fault(STORAGE_FAULT_NETWORK_PARAMS, err != 0);
+		return err;
+	}
+
+	/* Migrate the record before that (RSSI + tracking only, no
 	 * location threshold).
 	 */
 	err = param_storage_load(NETWORK_PARAMS_STORAGE_KEY, &stored_v2,
@@ -269,10 +324,12 @@ int network_params_load(void)
 		params_network.tracking_active = stored_v2[1];
 		params_network.rssi_threshold_location =
 			CONFIG_DSA_NETWORK_DEFAULT_RSSI_THRESHOLD_LOCATION;
+		params_network.flush_interval_s =
+			CONFIG_DSA_NETWORK_DEFAULT_FLUSH_INTERVAL_S;
 		atomic_set(&tracking_active, stored_v2[1] != 0U);
 		err = network_params_save();
 		if (!err) {
-			printk("Migrated network parameters with default location RSSI threshold\n");
+			printk("Migrated network parameters with default location RSSI threshold and flush interval\n");
 		}
 		device_set_storage_fault(STORAGE_FAULT_NETWORK_PARAMS, err != 0);
 		return err;
@@ -286,6 +343,8 @@ int network_params_load(void)
 		params_network.tracking_active = 1U;
 		params_network.rssi_threshold_location =
 			CONFIG_DSA_NETWORK_DEFAULT_RSSI_THRESHOLD_LOCATION;
+		params_network.flush_interval_s =
+			CONFIG_DSA_NETWORK_DEFAULT_FLUSH_INTERVAL_S;
 		atomic_set(&tracking_active, 1);
 		err = network_params_save();
 		if (!err) {
@@ -310,6 +369,8 @@ int network_params_load(void)
 	params_network.tracking_active = 1U;
 	params_network.rssi_threshold_location =
 		CONFIG_DSA_NETWORK_DEFAULT_RSSI_THRESHOLD_LOCATION;
+	params_network.flush_interval_s =
+		CONFIG_DSA_NETWORK_DEFAULT_FLUSH_INTERVAL_S;
 	atomic_set(&tracking_active, 1);
 	err = network_params_save();
 	if (!err) {
@@ -327,6 +388,8 @@ int network_params_save(void)
 		params_network.rssi_threshold_location,
 	};
 
+	sys_put_be16(params_network.flush_interval_s, &stored[3]);
+
 	int err = param_storage_save(NETWORK_PARAMS_STORAGE_KEY,
 				    &stored, sizeof(stored));
 
@@ -339,7 +402,13 @@ static bool network_params_equal(const struct network_params *a,
 {
 	return a->rssi_threshold == b->rssi_threshold &&
 	       a->tracking_active == b->tracking_active &&
-	       a->rssi_threshold_location == b->rssi_threshold_location;
+	       a->rssi_threshold_location == b->rssi_threshold_location &&
+	       a->flush_interval_s == b->flush_interval_s;
+}
+
+uint16_t network_get_flush_interval_s(void)
+{
+	return params_network.flush_interval_s;
 }
 
 /* The count is up to the flash + RAM capacity (216 156), above UINT16_MAX:
@@ -400,6 +469,46 @@ static uint16_t contact_flush_level(void)
 		   (uint16_t)CONFIG_DSA_NETWORK_FLUSH_THRESHOLD);
 }
 
+static uint32_t contact_time_get(const uint8_t time[3])
+{
+	return ((uint32_t)time[0] << 16) | ((uint32_t)time[1] << 8) | time[2];
+}
+
+/* S21: a quiet beacon that never reaches contact_flush_level() still
+ * reaches flash once its oldest RAM contact has sat longer than
+ * params_network.flush_interval_s, instead of risking it to the next
+ * reboot or waiting for a readout. Both times are the low 24 bits of
+ * k_uptime_seconds() (contact_time_put()'s format), so the subtraction is
+ * done mod 2^24; correct as long as the true elapsed time (bounded by
+ * flush_interval_s, at most 65535 s) stays well under half that range.
+ * A delta of half the range or more is therefore never a genuine age (real
+ * wraparound only produces small deltas) - treated as not due rather than
+ * as a huge one, which also keeps this sane against
+ * network_development_validation_append_contact()'s synthetic uptimes
+ * (chosen for export/ordering tests, unrelated to the simulated clock).
+ * contact_lock held.
+ */
+static bool contact_flush_age_due(void)
+{
+	uint32_t now;
+	uint32_t oldest;
+	uint32_t elapsed;
+
+	if (contact_count == 0) {
+		return false;
+	}
+	now = (uint32_t)k_uptime_seconds() & 0xFFFFFFU;
+	oldest = contact_time_get(data_array[idx_read].time);
+	elapsed = (now - oldest) & 0xFFFFFFU;
+	return elapsed < 0x800000U && elapsed >= params_network.flush_interval_s;
+}
+
+/* contact_lock held. */
+static bool contact_flush_due(void)
+{
+	return contact_count >= contact_flush_level() || contact_flush_age_due();
+}
+
 /* Not with contact_lock held. */
 static void contact_flash_full_refresh(void)
 {
@@ -417,7 +526,7 @@ static void network_schedule_flush_if_needed(void)
 	k_mutex_lock(&contact_lock, K_FOREVER);
 	flush_needed = !contact_flush_active && !contact_link_active &&
 		       contact_export_source == CONTACT_EXPORT_NONE &&
-		       contact_count >= contact_flush_level();
+		       contact_flush_due();
 	k_mutex_unlock(&contact_lock);
 
 	if (flush_needed) {
@@ -439,7 +548,7 @@ static void network_flush_handler(struct k_work *work)
 
 	if (contact_flush_active || contact_link_active ||
 	    contact_export_source != CONTACT_EXPORT_NONE ||
-	    contact_count < contact_flush_level()) {
+	    !contact_flush_due()) {
 		k_mutex_unlock(&contact_lock);
 		return;
 	}
@@ -492,6 +601,15 @@ static void network_flush_handler(struct k_work *work)
 	k_mutex_unlock(&contact_lock);
 	network_update_tag();
 	network_schedule_flush_if_needed();
+}
+
+static void network_flush_age_poll_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+
+	network_schedule_flush_if_needed();
+	k_work_reschedule(&network_flush_age_poll_work,
+			  K_SECONDS(NETWORK_FLUSH_AGE_POLL_S));
 }
 
 static void network_status_update_handler(struct k_work *work)

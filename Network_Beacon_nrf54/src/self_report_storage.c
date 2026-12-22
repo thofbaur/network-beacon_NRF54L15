@@ -29,7 +29,11 @@ static const struct flash_ring_store_config self_report_cfg = {
 	.entry_size = SELF_REPORT_ENTRY_SIZE,
 	.block_entry_capacity = SELF_REPORT_STORAGE_BLOCK_ENTRIES,
 	.block_count = SELF_REPORT_STORAGE_BLOCK_COUNT,
-	.flush_batch = CONFIG_DSA_SELF_REPORT_FLUSH_BATCH,
+	/* 0: ram_log_ring.c may flush fewer than
+	 * CONFIG_DSA_SELF_REPORT_FLUSH_BATCH entries for the age-based
+	 * partial flush (S21), same as network_storage.c's contacts.
+	 */
+	.flush_batch = 0,
 	.storage_fault_init = STORAGE_FAULT_SELF_REPORT_INIT,
 	.storage_fault_read = STORAGE_FAULT_SELF_REPORT_READ,
 	.storage_fault_write = STORAGE_FAULT_SELF_REPORT_WRITE,

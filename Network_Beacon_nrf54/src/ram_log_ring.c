@@ -39,12 +39,52 @@ static void refresh_store_full(struct ram_log_ring *ring)
 	k_mutex_unlock(ring->lock);
 }
 
+/* S21: ring lock held. See oldest_push_uptime_s's doc comment for the
+ * approximation this relies on.
+ */
+static bool age_due(const struct ram_log_ring *ring)
+{
+	uint16_t interval_s;
+
+	if (!ring->cfg->get_flush_interval_s || ring->count == 0 ||
+	    ring->oldest_push_uptime_s < 0) {
+		return false;
+	}
+	interval_s = ring->cfg->get_flush_interval_s();
+	return interval_s != 0U &&
+	       (k_uptime_seconds() - ring->oldest_push_uptime_s) >= interval_s;
+}
+
+/* Ring lock held. */
+static bool flush_due(struct ram_log_ring *ring)
+{
+	return ring->count >= flush_level(ring) || age_due(ring);
+}
+
+/* The entry that will be the new oldest once count_before_push (the ring's
+ * count just before this push) is pushed. Ring lock held.
+ */
+static void note_push(struct ram_log_ring *ring, uint16_t count_before_push)
+{
+	if (count_before_push == 0) {
+		ring->oldest_push_uptime_s = k_uptime_seconds();
+	}
+}
+
+/* Entries consumed by a flush restart the age clock for whatever is left;
+ * an empty ring unsets it. Ring lock held.
+ */
+static void note_flushed(struct ram_log_ring *ring)
+{
+	ring->oldest_push_uptime_s = ring->count == 0 ? -1 : k_uptime_seconds();
+}
+
 static void schedule_flush_if_needed(struct ram_log_ring *ring)
 {
 	bool needed;
 
 	k_mutex_lock(ring->lock, K_FOREVER);
-	needed = ring->count >= flush_level(ring) &&
+	needed = flush_due(ring) &&
 		 !ring->flush_active && !ring->export_active &&
 		 !ring->link_active;
 	k_mutex_unlock(ring->lock);
@@ -60,19 +100,21 @@ static void flush_handler(struct k_work *work)
 		k_work_delayable_from_work(work), struct ram_log_ring, flush_work);
 	const struct ram_log_ring_config *cfg = ring->cfg;
 	uint16_t index;
+	uint16_t entries_to_flush;
 	bool schedule_again = false;
 	int err;
 
 	refresh_store_full(ring);
 	k_mutex_lock(ring->lock, K_FOREVER);
 	if (ring->flush_active || ring->export_active || ring->link_active ||
-	    ring->count < flush_level(ring)) {
+	    !flush_due(ring)) {
 		k_mutex_unlock(ring->lock);
 		return;
 	}
 
+	entries_to_flush = MIN(cfg->flush_batch, ring->count);
 	index = ring->read_index;
-	for (uint16_t i = 0; i < cfg->flush_batch; i++) {
+	for (uint16_t i = 0; i < entries_to_flush; i++) {
 		memcpy(&ring->flush_buffer[(size_t)i * cfg->entry_size],
 		       entry_at(ring, index), cfg->entry_size);
 		index = (index + 1) % cfg->ring_count;
@@ -81,14 +123,15 @@ static void flush_handler(struct k_work *work)
 	ring->flush_read_index = ring->read_index;
 	k_mutex_unlock(ring->lock);
 
-	err = cfg->storage_append(ring->flush_buffer, cfg->flush_batch);
+	err = cfg->storage_append(ring->flush_buffer, entries_to_flush);
 
 	k_mutex_lock(ring->lock, K_FOREVER);
 	if (!err && ring->read_index == ring->flush_read_index &&
-	    ring->count >= cfg->flush_batch) {
-		ring->read_index = (ring->read_index + cfg->flush_batch) %
+	    ring->count >= entries_to_flush) {
+		ring->read_index = (ring->read_index + entries_to_flush) %
 				   cfg->ring_count;
-		ring->count -= cfg->flush_batch;
+		ring->count -= entries_to_flush;
+		note_flushed(ring);
 		schedule_again = true; /* the handler re-checks the level */
 	} else if (!err) {
 		printk("%s RAM changed during reserved flash flush\n",
@@ -108,9 +151,30 @@ static void flush_handler(struct k_work *work)
 	}
 }
 
+/* S21: periodic recheck so a flush due only by age (no push to trigger
+ * schedule_flush_if_needed()) still runs close to flush_interval_s.
+ */
+#define RAM_LOG_RING_AGE_POLL_S 300
+
+static void age_poll_handler(struct k_work *work)
+{
+	struct ram_log_ring *ring = CONTAINER_OF(
+		k_work_delayable_from_work(work), struct ram_log_ring, age_poll_work);
+
+	schedule_flush_if_needed(ring);
+	storage_work_reschedule(&ring->age_poll_work,
+				K_SECONDS(RAM_LOG_RING_AGE_POLL_S));
+}
+
 void ram_log_ring_init(struct ram_log_ring *ring)
 {
+	ring->oldest_push_uptime_s = -1;
 	k_work_init_delayable(&ring->flush_work, flush_handler);
+	k_work_init_delayable(&ring->age_poll_work, age_poll_handler);
+	if (ring->cfg->get_flush_interval_s) {
+		storage_work_reschedule(&ring->age_poll_work,
+					K_SECONDS(RAM_LOG_RING_AGE_POLL_S));
+	}
 }
 
 bool ram_log_ring_push(struct ram_log_ring *ring, const uint8_t *entry)
@@ -131,6 +195,7 @@ bool ram_log_ring_push(struct ram_log_ring *ring, const uint8_t *entry)
 	memcpy(entry_at(ring, ring->write_index), entry, cfg->entry_size);
 	ring->write_index = (ring->write_index + 1) % cfg->ring_count;
 
+	note_push(ring, ring->count);
 	if (ring->count == cfg->ring_count) {
 		ring->read_index = (ring->read_index + 1) % cfg->ring_count;
 	} else {

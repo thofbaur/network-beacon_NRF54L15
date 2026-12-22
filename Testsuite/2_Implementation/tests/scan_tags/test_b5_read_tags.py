@@ -38,10 +38,11 @@ class FakeSerial:
         raise KeyboardInterrupt
 
 
-def run(read_tags, monkeypatch, tmp_path, lines):
+def run(read_tags, monkeypatch, tmp_path, lines, physical_id=""):
     FakeSerial.lines = lines
     monkeypatch.setattr(read_tags.serial, "Serial", FakeSerial)
     monkeypatch.setattr(read_tags.sys, "argv", ["read_tags.py", "-p", "COMX"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": physical_id)
     with pytest.raises(KeyboardInterrupt):
         read_tags.main()
     files = list(tmp_path.glob("tag_adresses_*.csv"))
@@ -71,9 +72,20 @@ def test_b5_new_devices_written_once(read_tags, monkeypatch, tmp_path):
     )
     assert rows[0] == read_tags.CSV_HEADER
     assert rows[1:] == [
-        ["Nordic_LBS", "D7", "D0", "FF", "94", "FF", "04"],
-        ["Nordic_LBS", "E2", "1A", "BA", "00", "D5", "EB"],
+        ["Nordic_LBS", "D7", "D0", "FF", "94", "FF", "04", ""],
+        ["Nordic_LBS", "E2", "1A", "BA", "00", "D5", "EB", ""],
     ]
+
+
+def test_b5_physical_id_is_recorded(read_tags, monkeypatch, tmp_path):
+    rows = run(
+        read_tags,
+        monkeypatch,
+        tmp_path,
+        [b"Device,Nordic_LBS,D7:D0:FF:94:FF:04 (random)\r\n", b""],
+        physical_id=" 17 ",
+    )
+    assert rows[1] == ["Nordic_LBS", "D7", "D0", "FF", "94", "FF", "04", "17"]
 
 
 def test_b5_other_lines_ignored(read_tags, monkeypatch, tmp_path, capsys):

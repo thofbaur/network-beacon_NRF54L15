@@ -39,6 +39,15 @@ struct ram_log_ring_config {
 	 * as full (flush only at flush_threshold).
 	 */
 	int (*storage_is_full)(bool *full);
+	/* Optional (NULL = no age rule): current flush_interval_s (S21),
+	 * shared with network.c's contact flush via
+	 * network_get_flush_interval_s(). When set, a flush is also due
+	 * once the oldest entry in RAM has sat this many seconds, even
+	 * below flush_batch - these domains are small and infrequent, so
+	 * leaving a handful of entries in RAM for days would otherwise be
+	 * common.
+	 */
+	uint16_t (*get_flush_interval_s)(void);
 	/* Used only in printk() text, e.g. "eco log", "self-report". */
 	const char *domain_name;
 };
@@ -73,6 +82,16 @@ struct ram_log_ring {
 	bool link_active;
 	enum ram_log_ring_export_source export_source;
 	struct k_work_delayable flush_work;
+	/* S21: uptime (seconds) at which the current oldest RAM entry was
+	 * pushed, -1 while the ring is empty. Exact only while the ring
+	 * empties completely between pushes (the normal case at these
+	 * domains' field volumes); a flush that leaves entries behind
+	 * restarts the clock from that flush's time rather than tracking
+	 * each entry's own age, which this generic ring has no visibility
+	 * into (entries are opaque domain-specific blobs).
+	 */
+	int64_t oldest_push_uptime_s;
+	struct k_work_delayable age_poll_work;
 };
 
 void ram_log_ring_init(struct ram_log_ring *ring);
