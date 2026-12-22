@@ -531,6 +531,8 @@ def parse_payload(flag_value: int, payload: bytes, raw_message: bytes) -> tuple[
         return (f"Current Time: {uint32_be_decode(payload)}",)
     if flag_value == DSA_NUS_FLAG_DATA:
         return parse_data_payload(payload)
+    if flag_value == DSA_NUS_FLAG_VOLTAGE:
+        return (f"Voltage: {uint16_be_decode(payload)}",)
     if flag_value == DSA_NUS_FLAG_TIME_CONTACTS_VOLTAGE:
         return (
             f"Current Timer: {uint32_be_decode(payload[0:4])}",

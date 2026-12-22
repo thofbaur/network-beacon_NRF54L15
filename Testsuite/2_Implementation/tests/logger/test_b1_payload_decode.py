@@ -7,7 +7,6 @@ from __future__ import annotations
 import pytest
 
 import frames
-from findings import finding
 from repo import dsa_logger
 
 
@@ -159,7 +158,6 @@ def test_b1_wrong_length_is_rejected(log, notification):
     assert decode(log, notification) == ()
 
 
-@finding(5)
 def test_b1_voltage_package_is_decoded(log):
     """DSA_NUS_FLAG_VOLTAGE is part of the protocol and decoded by the Base;
     the logger must not silently drop it."""

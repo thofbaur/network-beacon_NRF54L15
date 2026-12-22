@@ -13,7 +13,6 @@ import pytest
 
 # Finding number -> title in 3_Results/Findings.md (and Release 2.0 ID)
 OPEN_FINDINGS = {
-    5: "Logger drops VOLTAGE packets (B10)",
     6: "Logger options without effect (B11)",
     7: "Logger crash on port loss (B9)",
     8: "Scan_New_Tags workflow (B14)",

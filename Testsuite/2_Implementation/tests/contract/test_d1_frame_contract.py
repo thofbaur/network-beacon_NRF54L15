@@ -17,7 +17,6 @@ import subprocess
 import pytest
 
 import frames
-from findings import finding
 from repo import dsa_logger, firmware_unit_build
 
 E16 = [0, 1, 0xFFFE, 0xFFFF]
@@ -133,7 +132,7 @@ def base_outputs() -> dict[str, list[str]]:
     return {name: blocks.get(i, []) for i, (name, _, _) in enumerate(cases)}
 
 
-CASES = [c for c in notifications() if c[0] != "voltage"]
+CASES = notifications()
 
 
 @pytest.mark.parametrize("name, beacon_id, notification", CASES, ids=[c[0] for c in CASES])
@@ -141,7 +140,6 @@ def test_d1_base_and_logger_agree(base_outputs, name, beacon_id, notification):
     assert normalise_base(beacon_id, base_outputs[name]) == normalise_logger(beacon_id, notification)
 
 
-@finding(5)
 def test_d1_voltage_flag_decoded_by_both(base_outputs):
     """DSA_NUS_FLAG_VOLTAGE (0x03) is defined in common_include.h and decoded
     by the Base; the beacon does not send it today."""
