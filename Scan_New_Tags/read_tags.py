@@ -17,7 +17,7 @@ import serial
 BAUDRATE = 115200
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-CSV_HEADER = ["name", "addr1", "addr2", "addr3", "addr4", "addr5", "addr6"]
+CSV_HEADER = ["name", "addr1", "addr2", "addr3", "addr4", "addr5", "addr6", "physical_id"]
 
 LINE_RE = re.compile(
     r"^Device,(?P<name>[^,]+),(?P<addr>[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})"
@@ -39,7 +39,6 @@ def main():
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     csv_path = os.path.join(SCRIPT_DIR, f"tag_adresses_{timestamp}.csv")
 
-    devices = []
     known_addresses = set()
 
     with open(csv_path, "a", newline="") as csv_file:
@@ -71,12 +70,14 @@ def main():
                     continue
 
                 known_addresses.add(addr_bytes)
-                devices.append({"name": name, "addr": list(addr_bytes)})
-
-                writer.writerow([name, *addr_bytes])
-                csv_file.flush()
 
                 print(f"New device: {name} {':'.join(addr_bytes)}")
+                physical_id = input(
+                    "  Physical ID (as labelled on the tag; leave blank to fill in later): "
+                ).strip()
+
+                writer.writerow([name, *addr_bytes, physical_id])
+                csv_file.flush()
 
 
 if __name__ == "__main__":

@@ -15,7 +15,6 @@ import pytest
 OPEN_FINDINGS = {
     6: "Logger options without effect (B11)",
     7: "Logger crash on port loss (B9)",
-    8: "Scan_New_Tags workflow (B14)",
 }
 
 # C test cases (pytest id "<target>::<case>" of test_c) failing because of a finding

@@ -6,8 +6,10 @@ numbering). The address bytes are written in reversed order, matching the
 byte order expected by radio_ids.c's known_device_table.
 
 Duplicate physical_ids and duplicate addresses are reported on the
-terminal but do not stop the script; every row is still written to
-"ids.c".
+terminal but do not stop the script; every row with a physical_id is
+still written to "ids.c". A row with no physical_id (e.g. left blank in
+read_tags.py while logging) is skipped with a warning instead of failing
+the whole file.
 """
 
 import csv
@@ -37,7 +39,10 @@ def read_rows():
             reader = csv.DictReader(csv_file)
             for row in reader:
                 addr = tuple(row[col].strip().upper() for col in ADDR_COLUMNS)
-                physical_id = row["physical_id"].strip()
+                physical_id = (row.get("physical_id") or "").strip()
+                if not physical_id:
+                    print(f"Skipping {':'.join(addr)} in {csv_path}: no physical_id")
+                    continue
                 rows.append((physical_id, addr, csv_path))
 
     return rows

@@ -12,7 +12,6 @@ import re
 import pytest
 
 from cparse import parse_known_device_table
-from findings import finding
 from repo import SCAN_TAGS, load_module, read_text
 
 HEADER = ["name", "addr1", "addr2", "addr3", "addr4", "addr5", "addr6", "physical_id"]
@@ -81,7 +80,6 @@ def test_a3_output_is_valid_c_table_syntax(gen, tmp_path):
     assert re.search(r"\.val = \{ 0xEE, 0xDD, 0xCC, 0xBB, 0xAA, 0xC1 \}", text), text
 
 
-@finding(8)
 def test_a3_read_tags_csv_is_accepted_by_generate_ids(gen, tmp_path):
     """The CSV written by read_tags.py must be usable by generate_ids.py."""
     read_tags = load_module(SCAN_TAGS / "read_tags.py", "dsa_test_read_tags")
@@ -100,7 +98,6 @@ def test_a3_read_tags_csv_is_accepted_by_generate_ids(gen, tmp_path):
         )
 
 
-@finding(8)
 def test_a3_howto_matches_generate_ids_cli():
     howto = read_text(SCAN_TAGS / "HowTo.md")
     script = read_text(SCAN_TAGS / "generate_ids.py")
